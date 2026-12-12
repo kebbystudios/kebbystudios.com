@@ -39,12 +39,16 @@ create table if not exists public.events (
   no_odds numeric(8,2) not null default 2.00,
   starts_at timestamptz,
   duration_minutes int not null default 360 check (duration_minutes > 0),
+  cash_out boolean not null default true, -- may players cash out early?
   status text not null default 'draft' check (status in ('draft','open','resolved','cancelled')),
   outcome boolean,
   resolved_at timestamptz,
   sort int not null default 0,
   created_at timestamptz not null default now()
 );
+
+-- Upgrade for databases made before the cash-out switch existed.
+alter table public.events add column if not exists cash_out boolean not null default true;
 
 -- One row per placement. A top-up is another row on the same side.
 create table if not exists public.bets (
@@ -161,6 +165,7 @@ begin
   select * into e from events where id = p_event for update;
   if not found then raise exception 'That event no longer exists.'; end if;
   if e.status <> 'open' then raise exception 'This event is already settled.'; end if;
+  if not e.cash_out then raise exception 'Cash out is turned off for this event.'; end if;
   for r in select * from bets where event_id = p_event and player_id = p_player and state = 'active' for update loop
     v := exit_value(r.stake, e.starts_at, e.duration_minutes);
     update bets set state = 'cashed_out', returned = v, settled_at = now() where id = r.id;
@@ -176,10 +181,11 @@ end $$;
 -- Create (p_id null) or edit an event. Give ONE of p_yes_prob (percent),
 -- p_yes_odds, or p_no_odds; the rest is worked out from it. New odds apply to
 -- new bets only: bets already placed keep the odds they were placed at.
+drop function if exists public.admin_save_event(text, bigint, text, numeric, numeric, numeric, timestamptz, int, text);
 create or replace function public.admin_save_event(
   p_pin text, p_id bigint, p_title text,
   p_yes_prob numeric, p_yes_odds numeric, p_no_odds numeric,
-  p_starts_at timestamptz, p_duration_minutes int, p_status text)
+  p_starts_at timestamptz, p_duration_minutes int, p_cash_out boolean, p_status text)
 returns bigint language plpgsql security definer set search_path = public as $$
 declare e events; p numeric; new_id bigint;
 begin
@@ -208,9 +214,9 @@ begin
 
   if p_id is null then
     if p_title is null then raise exception 'Give the event a name.'; end if;
-    insert into events (title, yes_prob, yes_odds, no_odds, starts_at, duration_minutes, status, sort)
+    insert into events (title, yes_prob, yes_odds, no_odds, starts_at, duration_minutes, cash_out, status, sort)
       values (trim(p_title), p, odds_for(p), odds_for(100 - p), p_starts_at, coalesce(p_duration_minutes, 360),
-              coalesce(p_status, 'open'), coalesce((select max(sort) + 1 from events), 1))
+              coalesce(p_cash_out, true), coalesce(p_status, 'open'), coalesce((select max(sort) + 1 from events), 1))
       returning id into new_id;
     return new_id;
   end if;
@@ -220,6 +226,7 @@ begin
     yes_prob = p, yes_odds = odds_for(p), no_odds = odds_for(100 - p),
     starts_at = p_starts_at,
     duration_minutes = coalesce(p_duration_minutes, duration_minutes),
+    cash_out = coalesce(p_cash_out, cash_out),
     status = coalesce(p_status, status)
   where id = p_id;
   return p_id;
@@ -315,9 +322,12 @@ begin
   if p_min is null or p_min <= 0 then raise exception 'Minimum bet must be more than 0.'; end if;
   if p_max is null or p_max < p_min then raise exception 'Maximum bet must be at least the minimum.'; end if;
   if p_pot is null or p_pot < 0 then raise exception 'Pot can''t be negative.'; end if;
-  if p_split is null or array_length(p_split, 1) <> 3 or (select sum(x) from unnest(p_split) x) > 100
-     or exists (select 1 from unnest(p_split) x where x < 0) then
-    raise exception 'Split needs 3 percentages that add up to 100 or less.';
+  -- One percentage per paid place (90/10, 50/30/15/5, ...), up to one per player.
+  if p_split is null or coalesce(array_length(p_split, 1), 0) < 1
+     or array_length(p_split, 1) > (select count(*) from players)
+     or (select sum(x) from unnest(p_split) x) > 100
+     or exists (select 1 from unnest(p_split) x where x is null or x < 0) then
+    raise exception 'Split needs 1 to % percentages that add up to 100 or less.', (select count(*) from players);
   end if;
   update settings set starting_coins = p_starting, min_bet = p_min, max_bet = p_max,
     pot_usd = p_pot, payout_split = p_split where id = 1;
@@ -360,7 +370,7 @@ revoke execute on all functions in schema public from public, anon, authenticate
 grant execute on function
   public.server_now(), public.admin_pin_is_set(), public.admin_verify(text), public.set_admin_pin(text, text),
   public.place_bet(text, bigint, boolean, int), public.cash_out(text, bigint),
-  public.admin_save_event(text, bigint, text, numeric, numeric, numeric, timestamptz, int, text),
+  public.admin_save_event(text, bigint, text, numeric, numeric, numeric, timestamptz, int, boolean, text),
   public.admin_publish_drafts(text), public.admin_schedule_unscheduled(text, timestamptz, int),
   public.admin_resolve(text, bigint, boolean, int), public.admin_cancel(text, bigint),
   public.admin_delete_event(text, bigint), public.admin_save_settings(text, int, int, int, numeric, int[]),

@@ -168,3 +168,9 @@ nav.bottom a.on { color: var(--gold); font-weight: 700; }
 .srow .res { text-align: right; font: 400 17px/1 var(--display); color: var(--cream); }
 .srow.refund { background: rgba(246,195,68,.16); }
 .srow.refund .res { color: var(--gold); }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 10px; font-weight: 700; font-size: 15px; color: var(--ink); cursor: pointer; }
+.check.light { color: var(--cream); }
+.check input { width: 22px; height: 22px; margin: 0; accent-color: var(--green); flex: none; }
+.check.light input { accent-color: var(--gold); }
+.check small { font-weight: 500; opacity: .75; }
+.tag { display: inline-block; margin-top: 6px; padding: 2px 8px; border-radius: 6px; background: var(--green-deep); border: 1px solid var(--gold); color: var(--gold); font: 400 14px/1.2 var(--display); letter-spacing: .03em; }

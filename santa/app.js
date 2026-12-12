@@ -239,7 +239,7 @@ function viewMarkets() {
     const pos = position(e.id, pid, t);
     const settled = e.status === 'resolved' || e.status === 'cancelled';
     const myLine = pos
-      ? `You: ${fmt(pos.stake)} on ${sideName(pos.side)} · cash out <span data-exit="${e.id}">${fmt(pos.exit)}</span>`
+      ? `You: ${fmt(pos.stake)} on ${sideName(pos.side)} · ${e.cash_out ? `cash out <span data-exit="${e.id}">${fmt(pos.exit)}</span>` : 'locked till settled'}`
       : settled ? settledLine(e.id, pid) : '';
     const right = settled
       ? `<div class="orn ${e.outcome ? 'yes' : 'no'}" aria-hidden="true">${e.status === 'cancelled' ? 'VOID' : e.outcome ? 'YES' : 'NO'}</div>`
@@ -250,6 +250,7 @@ function viewMarkets() {
       <a href="#/e/${e.id}" style="text-decoration: none; color: inherit">
         <div class="when ${st.cls}" data-status="${e.id}">${esc(st.text)}</div>
         <div class="t">${esc(e.title)}</div>
+        ${!e.cash_out && !settled ? '<div class="tag">NO CASH OUT</div>' : ''}
         ${myLine ? `<div class="mine">${myLine}</div>` : ''}
       </a>${right}</div>`;
   });
@@ -350,14 +351,20 @@ function viewEvent(id) {
       <div class="chips">${chips.map((v) => `<button data-act="amt" data-id="${id}" data-v="${v}">${fmt(v)}</button>`).join('')}<button data-act="amt" data-id="${id}" data-v="${Math.min(room, pl.coins)}">Max ${fmt(Math.min(room, pl.coins))}</button></div>
       <div class="preview" id="preview">${previewText(e, side, amt)}</div>
       <button class="btn gold full" style="margin-top: 12px" data-act="bet" data-id="${id}" ${side === undefined ? 'disabled' : ''}>${pos ? 'ADD TO MY BET' : 'PLACE BET'}</button>
-      <div class="note">Locked in once placed. Cash out any time for a value that drops from your full stake at the start to 0 at the end. Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
+      <div class="note">Locked in once placed. ${e.cash_out ? 'Cash out any time for a value that drops from your full stake at the start to 0 at the end.' : '<b style="color: var(--gold)">No cash out on this event:</b> your bet stays in until Kevin settles it.'} Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
     </section>`;
   } else if (open && pos) {
     betBox = `<div class="note" style="margin-top: 10px">You’re at the ${fmt(s.max_bet)}-coin max for this event.</div>`;
   }
 
   let posBox = '';
-  if (pos) {
+  if (pos && !e.cash_out) {
+    posBox = `<section class="card tin cream" style="margin-top: 12px">
+      <div style="font-size: 13px; font-weight: 600; color: #6A3A42">Your ${fmt(pos.stake)} on ${sideName(pos.side)} · pays ${fmt(pos.pays)} if ${sideName(pos.side)}</div>
+      <div style="font: 400 34px/1 var(--display); color: var(--green); margin-top: 4px">LOCKED TILL SETTLED</div>
+      <div class="note" style="color: #6A3A42">Kevin turned off cash out for this event.</div>
+    </section>`;
+  } else if (pos) {
     const share = pos.stake ? Math.round((pos.exit / pos.stake) * 100) : 0;
     posBox = `<section class="card tin cream pos" style="margin-top: 12px">
       <div><div style="font-size: 13px; font-weight: 600; color: #6A3A42">Your ${fmt(pos.stake)} on ${sideName(pos.side)} · pays ${fmt(pos.pays)} if ${sideName(pos.side)}</div>
@@ -386,7 +393,7 @@ function viewEvent(id) {
 function previewText(e, side, amt) {
   const n = parseInt(amt, 10);
   if (side === undefined) return 'Tap a side to see what you’d win.';
-  if (!n || n <= 0) return `Every coin on ${sideName(side)} pays back <b>${odds(side ? e.yes_odds : e.no_odds)}</b> if it happens${side ? '' : ' not to happen'}.`;
+  if (!n || n <= 0) return `Every coin on ${sideName(side)} pays back <b>${odds(side ? e.yes_odds : e.no_odds)}</b> if it ${side ? 'happens' : 'doesn’t happen'}.`;
   const back = Math.floor(n * (side ? e.yes_odds : e.no_odds));
   return `Bet <b>${fmt(n)}</b> on ${sideName(side)} → get <b>${fmt(back)}</b> back if ${sideName(side)} (that’s <b>+${fmt(back - n)}</b>). If ${sideName(!side)}, you lose ${fmt(n)}.`;
 }
@@ -424,6 +431,7 @@ function adminEventBox(e) {
       <div style="flex: 1.6"><label class="f" for="ed-start">Starts</label><input class="in" id="ed-start" type="datetime-local" value="${esc(ed.start ?? toLocalInput(e.starts_at))}" data-bind="edstart" data-id="${e.id}"></div>
       <div><label class="f" for="ed-hours">Hours</label><input class="in" id="ed-hours" inputmode="decimal" value="${esc(ed.hours ?? trim0(e.duration_minutes / 60))}" data-bind="edhours" data-id="${e.id}"></div>
     </div>
+    <label class="check"><input type="checkbox" data-bind="edcash" data-id="${e.id}" ${(ed.cashOut ?? e.cash_out) ? 'checked' : ''}><span>Allow cash out <small>(pro-rated by time passed)</small></span></label>
     <div class="note" style="color: #6A3A42">New odds only apply to new bets. Leave Starts empty and cash-out stays at 100% until you set it.</div>
     <div class="row" style="margin-top: 10px">
       <button class="btn red sm" data-act="saveev" data-id="${e.id}">SAVE</button>
@@ -477,7 +485,7 @@ function viewLeaders() {
   const split = s.payout_split || [];
   return `<div class="screen">${header()}
     <h1 class="big">LEADERS</h1>
-    <div class="sub">${Number(s.pot_usd) ? `${money(Number(s.pot_usd))} pot · top ${split.length} split it ${split.join(' / ')}` : 'Prize pot not set yet'} · ranked by coins, open bets count at their stake</div>
+    <div class="sub">${Number(s.pot_usd) ? `${money(Number(s.pot_usd))} pot · ${split.length === 1 ? 'winner takes all' : `top ${split.length} split it ${split.join(' / ')}`}` : 'Prize pot not set yet'} · ranked by coins, open bets count at their stake</div>
     <section class="card tin" style="margin-top: 14px; padding: 6px 12px">
       ${rk.map((r, i) => `<div class="lead ${r.id === meId() ? 'me' : ''}" style="${i === 0 ? 'border-top: 0' : ''}"><span class="rk">${i + 1}</span><span class="nm">${esc(r.name)}${r.id === meId() ? ' <span style="font-size: 12px; font-weight: 500; color: var(--mint)">you</span>' : ''}</span><span class="c">${fmt(r.total)}</span><span class="pay">${prizeFor(i) ? money(prizeFor(i)) : ''}</span></div>`).join('')}
     </section>
@@ -510,6 +518,7 @@ function viewAdmin() {
       ${oddsInputs('ne', ne, null)}
       <div class="row"><div style="flex: 1.6"><label class="f" for="ne-start">Starts (optional)</label><input class="in" id="ne-start" type="datetime-local" value="${esc(ne.start || '')}" data-bind="nestart"></div>
       <div><label class="f" for="ne-hours">Hours</label><input class="in" id="ne-hours" inputmode="decimal" value="${esc(ne.hours ?? '6')}" data-bind="nehours"></div></div>
+      <label class="check light"><input type="checkbox" data-bind="necash" ${ne.cashOut === false ? '' : 'checked'}><span>Allow cash out <small>(pro-rated by time passed)</small></span></label>
       <div class="row" style="margin-top: 12px"><button class="btn gold sm" data-act="newev" data-publish="1">ADD + PUBLISH</button><button class="btn ghost sm" data-act="newev">SAVE AS DRAFT</button></div>
     </section>
 
@@ -530,7 +539,7 @@ function viewAdmin() {
       <div><label class="f" for="st-pot">Pot ($)</label><input class="in" id="st-pot" inputmode="decimal" value="${trim0(s.pot_usd)}"></div></div>
       <div class="row"><div><label class="f" for="st-min">Min bet</label><input class="in" id="st-min" inputmode="numeric" value="${s.min_bet}"></div>
       <div><label class="f" for="st-max">Max per event</label><input class="in" id="st-max" inputmode="numeric" value="${s.max_bet}"></div></div>
-      <label class="f" for="st-split">Prize split for 1st / 2nd / 3rd (%)</label><input class="in" id="st-split" value="${(s.payout_split || []).join(' / ')}">
+      <label class="f" for="st-split">Prize split by place (%), like 90 / 10 or 50 / 30 / 15 / 5</label><input class="in" id="st-split" value="${(s.payout_split || []).join(' / ')}">
       <button class="btn gold full" style="margin-top: 12px" data-act="settings">SAVE SETTINGS</button>
       <div class="note">Changing starting coins only affects a reset. Max per event includes top-ups.</div>
     </section>
@@ -671,6 +680,16 @@ app.addEventListener('input', (ev) => {
   if (b === 'netitle') ui.newEv.title = el.value;
   if (b === 'nestart') ui.newEv.start = el.value;
   if (b === 'nehours') ui.newEv.hours = el.value;
+  if (b === 'edcash') ed.cashOut = el.checked;
+  if (b === 'necash') ui.newEv.cashOut = el.checked;
+});
+
+// Checkboxes: older Safari only fires change, not input.
+app.addEventListener('change', (ev) => {
+  const el = ev.target;
+  if (el.type !== 'checkbox') return;
+  if (el.dataset.bind === 'edcash') (ui.edit[Number(el.dataset.id)] ||= { mode: 'prob' }).cashOut = el.checked;
+  if (el.dataset.bind === 'necash') ui.newEv.cashOut = el.checked;
 });
 
 app.addEventListener('keydown', (ev) => {
@@ -697,6 +716,7 @@ function editPayload(prefix, ed, e) {
     p_yes_prob: tr ? tr.p : null, p_yes_odds: null, p_no_odds: null,
     p_starts_at: fromLocalInput(startVal),
     p_duration_minutes: Math.round(hours * 60),
+    p_cash_out: prefix === 'ne' ? ed.cashOut !== false : ed.cashOut ?? null,
   };
 }
 
