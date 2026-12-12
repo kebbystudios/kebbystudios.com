@@ -5,8 +5,9 @@
 {
 const RM = reduceMotion();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const $ = (s, r = document) => r.querySelector(s);
-const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+// Lookups stay inside the app (never the copy of the old screen a screen change leaves underneath).
+const $ = (s, r = app) => r.querySelector(s);
+const $$ = (s, r = app) => [...r.querySelectorAll(s)];
 const OUT = 'cubic-bezier(.16,1,.3,1)';
 const BACK = 'cubic-bezier(.34,1.56,.64,1)';
 
@@ -147,28 +148,46 @@ render = function () {
 function wrapAct(fn) { const prev = act; act = async function (a, d = {}) { return fn(a, d, () => prev(a, d)); }; }
 let holdBalance = false; // cash out ticks the header balance itself
 
-// While a screen change plays, the browser sends taps to the page instead of what you touched.
-// A tap then ends the screen change early and goes through to whatever is under your finger.
-if (document.startViewTransition) {
-  const start = document.startViewTransition.bind(document);
-  let running = null;
-  document.startViewTransition = (cb) => {
-    const t = start(cb);
-    running = t;
-    t.finished.finally(() => { if (running === t) running = null; });
-    return t;
-  };
-  document.addEventListener('click', (e) => {
-    if (!running || !e.isTrusted) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const t = running, x = e.clientX, y = e.clientY;
-    t.skipTransition();
-    t.finished.finally(() => requestAnimationFrame(() => { const el = document.elementFromPoint(x, y); if (el) el.click(); }));
-  }, true);
-}
+// Screen changes: the new screen opens in a circle from the spot you tapped.
+// This replaces the browser's own view transition, which on iPhone shows a frozen picture of the
+// new screen, so its arrival animations only started after the reveal and the cards jumped.
+// Here the new screen is the real page from the first frame, and taps work the whole time.
+document.startViewTransition = (cb) => {
+  const html = document.documentElement, dir = html.dataset.vt;
+  if (RM) { cb(); return { finished: Promise.resolve(), ready: Promise.resolve(), updateCallbackDone: Promise.resolve(), skipTransition() {} }; }
+  // A copy of the old screen covers the new one: a growing circular hole cuts through it (or, for a
+  // plain fade, it fades out). The copy ignores taps, so the new screen can be tapped from the first frame,
+  // and the new screen is always fully solid underneath.
+  const under = app.cloneNode(true);
+  under.removeAttribute('id');
+  under.querySelectorAll('[id]').forEach((x) => x.removeAttribute('id'));
+  under.setAttribute('aria-hidden', 'true');
+  under.inert = true;
+  Object.assign(under.style, { position: 'fixed', left: '0', right: '0', top: `${-scrollY}px`, margin: '0 auto', maxWidth: app.classList.contains('wide') ? '1240px' : '560px', minHeight: `${innerHeight + scrollY}px`, display: 'flex', flexDirection: 'column', zIndex: '6', pointerEvents: 'none', background: 'var(--red)' });
+  const cs = getComputedStyle(html), px = (v, d) => (v.endsWith('px') ? parseFloat(v) : d);
+  const cx = px(cs.getPropertyValue('--tx').trim(), innerWidth / 2), cy = px(cs.getPropertyValue('--ty').trim(), innerHeight / 2);
+  document.body.appendChild(under);
+  cb();
+  if (dir !== 'fwd' && dir !== 'back') {
+    const f = under.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, easing: 'ease-out', fill: 'forwards' });
+    const finished = f.finished.catch(() => {}).then(() => under.remove());
+    return { finished, ready: Promise.resolve(), updateCallbackDone: Promise.resolve(), skipTransition() { f.finish(); } };
+  }
+  const box = under.getBoundingClientRect(), ox = cx - box.left, oy = cy - box.top;
+  const W = box.width, H = box.height, R = Math.hypot(Math.max(ox, W - ox), Math.max(oy, H - oy)) + 4;
+  const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+  const hole = (r) => { under.style.clipPath = `path(evenodd, "M0 0H${W}V${H}H0Z M${ox - r} ${oy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z")`; };
+  hole(0);
+  let raf = 0, end;
+  const finished = new Promise((res) => { end = res; });
+  const stop = () => { cancelAnimationFrame(raf); under.remove(); end(); };
+  const t0 = performance.now();
+  const step = (t) => { const k = Math.min(1, (t - t0) / 480); hole(R * ease(k)); if (k < 1) raf = requestAnimationFrame(step); else stop(); };
+  raf = requestAnimationFrame(step);
+  return { finished, ready: Promise.resolve(), updateCallbackDone: Promise.resolve(), skipTransition: stop };
+};
 
-// Screens open in a circle from the spot you tapped (see style.css).
+// Remember where you tapped, for the circle reveal.
 document.addEventListener('pointerdown', (e) => {
   document.documentElement.style.setProperty('--tx', `${e.clientX}px`);
   document.documentElement.style.setProperty('--ty', `${e.clientY}px`);

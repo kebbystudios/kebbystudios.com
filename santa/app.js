@@ -1503,8 +1503,12 @@ let pull = null;
 function setPull(d) {
   const L = Math.max(0, d * 0.5 - 16), scr = app.querySelector('.screen');
   if (scr) scr.style.transform = d ? `translateY(${d}px)` : '';
-  ptr.querySelector('.str').style.height = `${L}px`;
-  ptr.querySelector('.o').style.transform = `translate(-50%, ${L}px) rotate(${Math.sin(d / 9) * 10}deg)`;
+  // The ornament fades in as it is pulled down from just above the top, rather than popping in.
+  const k = Math.min(1, d / 48), o = ptr.querySelector('.o'), str = ptr.querySelector('.str');
+  str.style.height = `${L}px`;
+  str.style.opacity = k;
+  o.style.opacity = k;
+  o.style.transform = `translate(-50%, ${L - 34 * (1 - k)}px) rotate(${Math.sin(d / 9) * 10}deg) scale(${0.7 + 0.3 * k})`;
   const t = ptr.querySelector('.t');
   t.style.transform = `translate(30px, ${L}px)`;
   t.style.opacity = d > 52 ? Math.min(1, (d - 52) / 20) : 0;
@@ -1553,12 +1557,11 @@ document.addEventListener('touchend', () => {
 
 /* ------------------------------------------------------------ boot */
 async function boot() {
-  // Tidy the address after a fresh reload, and say so.
+  // Tidy the address after a fresh reload.
   const u = new URL(location.href);
   if (u.searchParams.has('r')) {
     u.searchParams.delete('r');
     history.replaceState(null, '', u.toString());
-    setTimeout(() => toast('Refreshed. You have the latest version.'), 400);
   }
   checkForUpdate();
   try {

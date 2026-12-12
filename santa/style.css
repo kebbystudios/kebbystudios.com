@@ -260,10 +260,7 @@ nav.bottom { view-transition-name: tabbar; }
 ::view-transition-group(tabbar), ::view-transition-old(tabbar), ::view-transition-new(tabbar) { animation: none; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 180ms; }
 /* old screen leaves quickly; the new one arrives just after, so text never overlaps */
-/* Ornament reveal: the new screen opens in a circle from the spot you tapped. */
-html[data-vt=fwd]::view-transition-old(root), html[data-vt=back]::view-transition-old(root) { animation: none; }
-html[data-vt=fwd]::view-transition-new(root), html[data-vt=back]::view-transition-new(root) { animation: vt-circle 480ms cubic-bezier(.65, 0, .35, 1) both; }
-@keyframes vt-circle { from { clip-path: circle(0 at var(--tx, 50%) var(--ty, 50%)); } to { clip-path: circle(140vmax at var(--tx, 50%) var(--ty, 50%)); } }
+/* The ornament reveal between screens is done in motion.js. */
 
 /* Mantel A: the shelf is the Yes/No scoreboard */
 .mantel .shelf { height: 30px; display: flex; z-index: 2; background: none; }
@@ -400,7 +397,7 @@ html[data-vt=fwd]::view-transition-new(root), html[data-vt=back]::view-transitio
 .ptr .o { position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--cream); box-shadow: 0 4px 12px rgba(0,0,0,.35); transform: translate(-50%, 0); transform-origin: 50% 0; }
 .ptr .o::before { content: ""; position: absolute; top: -5px; left: 50%; width: 12px; height: 6px; margin-left: -6px; border-radius: 2px; background: var(--gold-deep); }
 .ptr .t { position: absolute; left: 0; top: 0; white-space: nowrap; font: 600 14px/40px var(--body); color: var(--cream); text-shadow: 0 1px 2px rgba(0,0,0,.4); opacity: 0; }
-.ptr.settle .str { transition: height .4s cubic-bezier(.16,1,.3,1); }
+.ptr.settle .str { transition: height .4s cubic-bezier(.16,1,.3,1), opacity .3s; }
 .ptr.settle .o, .ptr.settle .t { transition: transform .4s cubic-bezier(.16,1,.3,1), opacity .3s; }
 .ptr.ready .o { background: var(--gold); }
 .ptr.busy .o .coin { animation: ptr-spin .7s linear infinite; }
