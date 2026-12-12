@@ -219,7 +219,7 @@ select.ti { width: 92px; }
 .tsave[hidden] { display: none; }
 
 /* coin */
-.coin { flex: none; vertical-align: -2px; }
+.coin { flex: none; vertical-align: -2px; border-radius: 50%; filter: drop-shadow(0 1px 1px rgba(0,0,0,.25)); -webkit-user-select: none; user-select: none; }
 .chip .coin { margin-left: -2px; }
 .zero { display: inline-flex; align-items: center; gap: 3px; color: var(--mint); }
 .lead .c { display: inline-flex; align-items: center; gap: 4px; }
