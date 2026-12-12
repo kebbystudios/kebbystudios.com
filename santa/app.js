@@ -219,7 +219,7 @@ function header() {
 
 function nav(active) {
   const items = [['markets', 'Markets', '#/'], ['coins', 'My coins', '#/coins'], ['leaders', 'Leaders', '#/leaders']];
-  if (isAdmin()) items.push(['table', 'Table', '#/table'], ['admin', 'Admin', '#/admin']);
+  if (isAdmin()) items.push(['admin', 'Admin', '#/admin']); // the Table opens from Admin
   return `<nav class="bottom" aria-label="Main"><div class="in">${items
     .map(([k, l, h]) => `<a href="${h}" class="${k === active ? 'on' : ''}"${k === active ? ' aria-current="page"' : ''}>${icon(k)}${l}</a>`)
     .join('')}</div></nav>`;
@@ -662,7 +662,7 @@ function tblSaveBar() {
 
 function viewTable() {
   if (!isAdmin()) { setTimeout(() => go('#/'), 0); return ''; }
-  if (!S.pinSet || !pin()) return viewAdmin().replace(nav('admin'), nav('table'));
+  if (!S.pinSet || !pin()) return viewAdmin();
   const T = ui.tbl;
   const list = tblList();
   const counts = { all: S.events.length, draft: S.events.filter((e) => e.status === 'draft').length, open: S.events.filter((e) => e.status === 'open').length,
@@ -691,7 +691,7 @@ function viewTable() {
       <tbody>${list.map(tblRowHTML).join('') || `<tr><td colspan="10" class="empty" style="color: var(--ink)">No events here.</td></tr>`}</tbody>
     </table></div>
     ${tblSaveBar()}
-  </div>${nav('table')}`;
+  </div>${nav('admin')}`;
 }
 
 function tblRefreshRow(id) {
@@ -1368,7 +1368,7 @@ function go(hash) {
 
 // Slide between screens: tabs move in bottom-bar order, an event page pushes in
 // from the right and slides back out. Reduced motion gets a plain cross-fade.
-const TAB_ORDER = ['markets', 'coins', 'leaders', 'table', 'admin'];
+const TAB_ORDER = ['markets', 'coins', 'leaders', 'admin', 'table']; // the Table opens from Admin, so it comes after it
 let lastRoute = null;
 function navDirection(from, to) {
   if (!from) return 'fade';

@@ -4,18 +4,23 @@
 'use strict';
 {
 const RM = reduceMotion();
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// Lookups stay inside the app (never the copy of the old screen a screen change leaves underneath).
+const sleep = (ms) => new Promise((r) => window.setTimeout(r, ms));
+// Lookups stay inside the app unless another root is given.
 const $ = (s, r = app) => r.querySelector(s);
 const $$ = (s, r = app) => [...r.querySelectorAll(s)];
 const OUT = 'cubic-bezier(.16,1,.3,1)';
 const BACK = 'cubic-bezier(.34,1.56,.64,1)';
 
 /* ----------------------------------------------------------- helpers */
+// While a screen change is revealing the new screen, arrival motion holds its first pose and starts
+// once the reveal is done, so you see it from the beginning and nothing jumps when the reveal ends.
+let revealEnd = 0;
+const lag = () => Math.max(0, revealEnd - performance.now());
+const later = (fn, ms = 0) => window.setTimeout(fn, ms + lag());
 function A(el, frames, o = {}) {
   if (!el) return null;
   if (RM) return el.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 220 });
-  return el.animate(frames, { easing: OUT, fill: 'backwards', ...o });
+  return el.animate(frames, { easing: OUT, fill: 'backwards', ...o, delay: (o.delay || 0) + lag() });
 }
 const numOf = (el) => Number(String(el ? el.textContent : '').replace(/[^\d.-]/g, '')) || 0;
 const textNode = (el) => el && [...el.childNodes].find((n) => n.nodeType === 3 && /\d/.test(n.nodeValue));
@@ -24,9 +29,9 @@ const center = (el) => { const r = el.getBoundingClientRect(); return [r.left + 
 function count(node, from, to, dur = 450, show = (n) => fmt(n)) {
   if (!node) return;
   if (RM || from === to) { node.nodeValue = show(to); return; }
-  const t0 = performance.now();
+  const t0 = performance.now() + lag();
   const step = (t) => {
-    const k = Math.min(1, (t - t0) / dur), e = 1 - (1 - k) ** 3;
+    const k = Math.max(0, Math.min(1, (t - t0) / dur)), e = 1 - (1 - k) ** 3;
     node.nodeValue = show(Math.round(from + (to - from) * e));
     if (k < 1) requestAnimationFrame(step);
   };
@@ -38,9 +43,9 @@ function quickTick(node, from, to) {
   if (!node) return;
   const n = Math.abs(to - from);
   if (RM || !n) { node.nodeValue = fmt(to); return; }
-  const dur = Math.min(380, n * 45), t0 = performance.now();
+  const dur = Math.min(380, n * 45), t0 = performance.now() + lag();
   const step = (t) => {
-    const k = Math.min(1, (t - t0) / dur);
+    const k = Math.max(0, Math.min(1, (t - t0) / dur));
     node.nodeValue = fmt(Math.round(from + (to - from) * k));
     if (k < 1) requestAnimationFrame(step);
   };
@@ -63,21 +68,44 @@ function burst(el, n = 10, dist = 60) {
   }
 }
 // A coin flying along a curve from one point to another.
-function flyCoin([x0, y0], [x1, y1], { delay = 0, dur = 700, lift = 140, size = 22, spin = 540, end = 0.4 } = {}) {
+// A coin flies in an arc from one spot to another. Each end can be a point [x, y], an element (its
+// center), or a function that returns a point. Ends are read again on every frame, so the coin still
+// lands on its target if the page scrolls or the target moves while it is in the air.
+const spots = new WeakMap(); // where each coin target is, measured once per frame
+function flyCoin(from, to, { delay = 0, dur = 700, lift = 140, size = 22, spin = 540, end = 0.4 } = {}) {
+  const at = (e, now) => {
+    if (Array.isArray(e)) return e;
+    const m = spots.get(e);
+    if (m && m.now === now) return m.p;
+    let p = typeof e === 'function' ? e() : e.isConnected ? center(e) : null;
+    if (!(p && Number.isFinite(p[0]) && Number.isFinite(p[1]))) p = null;
+    spots.set(e, { now, p });
+    return p;
+  };
   return new Promise((res) => {
     if (RM) return res();
     const c = document.createElement('div');
     c.className = 'flycoin';
     c.style.width = c.style.height = `${size}px`;
+    c.style.left = c.style.top = '0px';
+    c.style.opacity = 0;
     c.innerHTML = coin(size);
-    c.style.left = `${x0 - size / 2}px`; c.style.top = `${y0 - size / 2}px`;
     document.body.appendChild(c);
-    const mx = (x0 + x1) / 2, my = Math.min(y0, y1) - lift, frames = [];
-    for (let i = 0; i <= 10; i++) {
-      const t = i / 10, x = (1 - t) ** 2 * x0 + 2 * (1 - t) * t * mx + t * t * x1, y = (1 - t) ** 2 * y0 + 2 * (1 - t) * t * my + t * t * y1;
-      frames.push({ transform: `translate(${x - x0}px, ${y - y0}px) rotate(${spin * t}deg) scale(${1 - (1 - end) * t ** 3})`, opacity: i === 0 ? 0 : i === 10 ? 0.2 : 1 });
-    }
-    c.animate(frames, { duration: dur, delay, easing: 'cubic-bezier(.45,.05,.55,.95)', fill: 'backwards' }).onfinish = () => { c.remove(); res(); };
+    let p0 = at(from, -1), p1 = at(to, -1) || p0;
+    const ease = (t) => -(Math.cos(Math.PI * t) - 1) / 2;
+    const t0 = performance.now() + delay;
+    const step = (now) => {
+      const t = Math.min(1, Math.max(0, (now - t0) / dur));
+      if (t > 0) { p0 = at(from, now) || p0; p1 = at(to, now) || p1; }
+      if (!p0) { c.remove(); return res(); }
+      const k = ease(t), [x0, y0] = p0, [x1, y1] = p1 || p0;
+      const mx = (x0 + x1) / 2, my = Math.min(y0, y1) - lift;
+      const x = (1 - k) ** 2 * x0 + 2 * (1 - k) * k * mx + k * k * x1, y = (1 - k) ** 2 * y0 + 2 * (1 - k) * k * my + k * k * y1;
+      c.style.transform = `translate(${x - size / 2}px, ${y - size / 2}px) rotate(${spin * k}deg) scale(${1 - (1 - end) * k ** 3})`;
+      c.style.opacity = now < t0 ? 0 : t < 0.1 ? t * 10 : t > 0.9 ? 0.2 + (1 - t) * 8 : 1;
+      if (t < 1) requestAnimationFrame(step); else { c.remove(); res(); }
+    };
+    requestAnimationFrame(step);
   });
 }
 function flip(before, els, keyOf, o = {}) {
@@ -94,6 +122,9 @@ function whenSeen(el, fn, threshold = 0.35) {
   const io = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { io.disconnect(); fn(); } }, { threshold });
   io.observe(el);
 }
+// Waits for a smooth scroll to finish (or a short time if the browser never says).
+const scrolled = (max = 1000) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; addEventListener('scrollend', fin, { once: true }); later(fin, max); });
+
 function wallet(amount) {
   const w = document.createElement('div');
   w.className = 'fx-wallet';
@@ -148,44 +179,29 @@ render = function () {
 function wrapAct(fn) { const prev = act; act = async function (a, d = {}) { return fn(a, d, () => prev(a, d)); }; }
 let holdBalance = false; // cash out ticks the header balance itself
 
-// Screen changes: the new screen opens in a circle from the spot you tapped.
-// This replaces the browser's own view transition, which on iPhone shows a frozen picture of the
-// new screen, so its arrival animations only started after the reveal and the cards jumped.
-// Here the new screen is the real page from the first frame, and taps work the whole time.
-document.startViewTransition = (cb) => {
-  const html = document.documentElement, dir = html.dataset.vt;
-  if (RM) { cb(); return { finished: Promise.resolve(), ready: Promise.resolve(), updateCallbackDone: Promise.resolve(), skipTransition() {} }; }
-  // A copy of the old screen covers the new one: a growing circular hole cuts through it (or, for a
-  // plain fade, it fades out). The copy ignores taps, so the new screen can be tapped from the first frame,
-  // and the new screen is always fully solid underneath.
-  const under = app.cloneNode(true);
-  under.removeAttribute('id');
-  under.querySelectorAll('[id]').forEach((x) => x.removeAttribute('id'));
-  under.setAttribute('aria-hidden', 'true');
-  under.inert = true;
-  Object.assign(under.style, { position: 'fixed', left: '0', right: '0', top: `${-scrollY}px`, margin: '0 auto', maxWidth: app.classList.contains('wide') ? '1240px' : '560px', minHeight: `${innerHeight + scrollY}px`, display: 'flex', flexDirection: 'column', zIndex: '6', pointerEvents: 'none', background: 'var(--red)' });
-  const cs = getComputedStyle(html), px = (v, d) => (v.endsWith('px') ? parseFloat(v) : d);
-  const cx = px(cs.getPropertyValue('--tx').trim(), innerWidth / 2), cy = px(cs.getPropertyValue('--ty').trim(), innerHeight / 2);
-  document.body.appendChild(under);
-  cb();
-  if (dir !== 'fwd' && dir !== 'back') {
-    const f = under.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, easing: 'ease-out', fill: 'forwards' });
-    const finished = f.finished.catch(() => {}).then(() => under.remove());
-    return { finished, ready: Promise.resolve(), updateCallbackDone: Promise.resolve(), skipTransition() { f.finish(); } };
-  }
-  const box = under.getBoundingClientRect(), ox = cx - box.left, oy = cy - box.top;
-  const W = box.width, H = box.height, R = Math.hypot(Math.max(ox, W - ox), Math.max(oy, H - oy)) + 4;
-  const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
-  const hole = (r) => { under.style.clipPath = `path(evenodd, "M0 0H${W}V${H}H0Z M${ox - r} ${oy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z")`; };
-  hole(0);
-  let raf = 0, end;
-  const finished = new Promise((res) => { end = res; });
-  const stop = () => { cancelAnimationFrame(raf); under.remove(); end(); };
-  const t0 = performance.now();
-  const step = (t) => { const k = Math.min(1, (t - t0) / 480); hole(R * ease(k)); if (k < 1) raf = requestAnimationFrame(step); else stop(); };
-  raf = requestAnimationFrame(step);
-  return { finished, ready: Promise.resolve(), updateCallbackDone: Promise.resolve(), skipTransition: stop };
-};
+// Screen changes use the browser's own reveal (style.css), which runs on the GPU and stays smooth.
+// Arrival motion on the new screen waits for it (see lag above).
+// A tap during the reveal ends it early and goes through to whatever is under your finger.
+if (document.startViewTransition) {
+  const start = document.startViewTransition.bind(document);
+  let running = null;
+  document.startViewTransition = (cb) => {
+    const dir = document.documentElement.dataset.vt;
+    revealEnd = performance.now() + (dir === 'fwd' || dir === 'back' ? 500 : 260);
+    const t = start(cb);
+    running = t;
+    t.finished.finally(() => { if (running === t) { running = null; revealEnd = 0; } });
+    return t;
+  };
+  document.addEventListener('click', (e) => {
+    if (!running || !e.isTrusted) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const t = running, x = e.clientX, y = e.clientY;
+    t.skipTransition();
+    t.finished.finally(() => requestAnimationFrame(() => { const el = document.elementFromPoint(x, y); if (el) el.click(); }));
+  }, true);
+}
 
 // Remember where you tapped, for the circle reveal.
 document.addEventListener('pointerdown', (e) => {
@@ -209,7 +225,7 @@ wrapAct(async (a, d, go) => {
     // Every card swings in at once. No fade, so cards never look grayed out over the red, and taps work throughout.
     $$('.list > .card').forEach((c) => {
       c.style.transformOrigin = '50% 0';
-      A(c, [{ transform: 'translateY(-26px) rotate(-2.5deg)' }, { transform: 'translateY(0) rotate(1.4deg)', offset: 0.5 }, { transform: 'rotate(-.6deg)', offset: 0.78 }, { transform: 'none' }], { duration: 780, easing: 'ease-out', fill: 'none' });
+      A(c, [{ transform: 'translateY(-26px) rotate(-2.5deg)' }, { transform: 'translateY(0) rotate(1.4deg)', offset: 0.5 }, { transform: 'rotate(-.6deg)', offset: 0.78 }, { transform: 'none' }], { duration: 780, easing: 'ease-out' });
       $$('.orn', c).forEach((o, j) => {
         o.style.transformOrigin = '50% -8px';
         const amp = 15 - j * 2.5, steps = [0, 1, -0.78, 0.55, -0.34, 0.17, -0.06, 0];
@@ -316,14 +332,14 @@ wrapAct(async (a, d, go) => {
     const lab = $('.lab', stk), cuff = $('.cuff', stk);
     if (!RM) [lab, cuff].forEach((x) => x && (x.style.opacity = 0));
     const box = m.getBoundingClientRect();
-    if (box.top < 60 || box.bottom > innerHeight - 90) { m.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); await sleep(RM ? 40 : 750); }
+    if (box.top < 60 || box.bottom > innerHeight - 90) { m.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); await (RM ? sleep(40) : scrolled()); }
     const newMH = m.getBoundingClientRect().height;
-    const r = svg.getBoundingClientRect(), target = [r.left + r.width * (16.5 / 48.5), r.top + 6];
+    const target = () => { if (!svg.isConnected) return null; const r = svg.getBoundingClientRect(); return [r.left + r.width * (16.5 / 48.5), r.top + 6]; };
     const bal = me().coins, w = wallet(bal + stake);
     A(w, [{ transform: 'translate(-50%, -70px)' }, { transform: 'translate(-50%, 0)' }], { duration: 420, fill: 'both' });
     await sleep(380);
-    const src = center(w), N = 6;
-    for (let i = 0; i < N; i++) flyCoin([src[0] - 30, src[1]], target, { delay: i * 90, dur: 640, lift: 30, spin: 360 });
+    const wcoin = $('.coin', w), N = 6;
+    for (let i = 0; i < N; i++) flyCoin(wcoin, target, { delay: i * 90, dur: 640, lift: 30, spin: 360 });
     count(textNode($('span', w)), bal + stake, bal, N * 90 + 500);
     await sleep(560);
     // The stocking grows into its new size, its tags pop back, and it swings.
@@ -376,7 +392,7 @@ function openTicket(c) {
     if (ev.target === scrim || (b && b.dataset.cf === 'no')) close(false);
     else if (b && b.dataset.cf === 'ok') close(true);
   });
-  setTimeout(() => { const ok = $('[data-cf=ok]', root); if (ok) ok.focus({ preventScroll: true }); }, 50);
+  later(() => { const ok = $('[data-cf=ok]', root); if (ok) ok.focus({ preventScroll: true }); }, 50);
 }
 {
   const baseConfirm = confirmSheet;
@@ -405,7 +421,7 @@ onRender(({ arrived, route: r }) => {
       if (!t || RM) return;
       const to = numOf(lab);
       t.nodeValue = '0';
-      setTimeout(() => count(t, 0, to, 600), 380 + i * 95);
+      later(() => count(t, 0, to, 600), 380 + i * 95);
     });
   });
 });
@@ -435,14 +451,15 @@ onRender(({ arrived, route: r }) => {
     m.scrollIntoView({ block: 'center', behavior: 'smooth' });
     const hbt = textNode($('.top .bal'));
     if (hbt) hbt.nodeValue = fmt(bal0);
-    await sleep(720);
+    await Promise.all([scrolled(), sleep(400)]);
     // 2. Your wallet drops down; the stocking shakes and its coins fly into the wallet.
     const w = wallet(bal0);
     w.animate([{ transform: 'translate(-50%, -80px)' }, { transform: 'translate(-50%, 6px)', offset: 0.7 }, { transform: 'translate(-50%, 0)' }], { duration: 460, easing: 'ease-out', fill: 'both' });
     await ghost.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(-8deg)' }, { transform: 'rotate(7deg)' }, { transform: 'rotate(-5deg)' }, { transform: 'rotate(3deg)' }, { transform: 'none' }], { duration: 520 }).finished;
-    const gs = center($('.sock', ghost) || ghost), wc = center($('.coin', w)), N = 8, bal1 = me().coins;
-    for (let i = 0; i < N; i++) flyCoin([gs[0], gs[1] - 10], wc, { delay: i * 70, dur: 600, lift: 80, spin: 540, size: 20, end: 0.7 });
-    setTimeout(() => {
+    const gsock = $('.sock', ghost) || ghost, N = 8, bal1 = me().coins;
+    const gs = () => { if (!gsock.isConnected) return null; const c = center(gsock); return [c[0], c[1] - 10]; };
+    for (let i = 0; i < N; i++) flyCoin(gs, $('.coin', w), { delay: i * 70, dur: 600, lift: 80, spin: 540, size: 20, end: 0.7 });
+    later(() => {
       count(textNode($('span', w)), bal0, bal1, N * 70 + 200);
       if (hbt && hbt.isConnected) { count(hbt, bal0, bal1, N * 70 + 200); spinBalanceCoin(true); }
       A(w, [{ transform: 'translate(-50%, 0) scale(1.08)' }, { transform: 'translate(-50%, 0)' }], { duration: 200, iterations: 3 });
@@ -479,7 +496,7 @@ onRender(({ arrived, route: r }) => {
     $$('.mantel .stk').forEach((s, i) => {
       const pid = s.dataset.stk;
       if (!bettors.has(pid)) return;
-      if (won.has(pid)) { A(s, [{ transform: 'none' }, { transform: 'translateY(-10px) rotate(-3deg)' }, { transform: 'none' }], { duration: 560, delay: 500 + i * 110, easing: 'ease-out' }); setTimeout(() => burst($('.sock', s), 8, 40), 560 + i * 110); }
+      if (won.has(pid)) { A(s, [{ transform: 'none' }, { transform: 'translateY(-10px) rotate(-3deg)' }, { transform: 'none' }], { duration: 560, delay: 500 + i * 110, easing: 'ease-out' }); later(() => burst($('.sock', s), 8, 40), 560 + i * 110); }
       else if (!RM) s.animate([{ filter: 'none', opacity: 1 }, { filter: 'grayscale(.8) brightness(.75)', opacity: 0.55 }], { duration: 700, delay: 300, fill: 'forwards', easing: 'ease-out' });
     });
   }, 0.5);
@@ -488,7 +505,7 @@ onRender(({ arrived, route: r }) => {
     A(tr, [{ opacity: 0, transform: 'translateX(-16px)' }, { opacity: 1, transform: 'none' }], { duration: 380, delay: i * 80 });
     const net = $('.net', tr), t = textNode(net);
     if (t) { const sign = t.nodeValue.trim()[0], to = numOf({ textContent: t.nodeValue }); count(t, 0, Math.abs(to), 700 + i * 80, (n) => `${sign}${fmt(n)}`); }
-    if (net && net.classList.contains('up')) setTimeout(() => { const c0 = center(net); for (let k = 0; k < 3; k++) flyCoin(c0, [c0[0] + (k - 1) * 26, c0[1] - 50], { delay: k * 80, dur: 500, lift: 20, end: 1, size: 16 }); }, 700 + i * 80);
+    if (net && net.classList.contains('up')) later(() => { const c0 = center(net); for (let k = 0; k < 3; k++) flyCoin(c0, [c0[0] + (k - 1) * 26, c0[1] - 50], { delay: k * 80, dur: 500, lift: 20, end: 1, size: 16 }); }, 700 + i * 80);
     if (tr.classList.contains('me')) A(tr, [{ backgroundColor: 'rgba(246,195,68,.55)' }, { backgroundColor: 'rgba(246,195,68,0)' }], { duration: 1400, delay: 900 });
   }), 0.3);
 });
@@ -544,19 +561,19 @@ onRender(({ arrived, route: r }) => {
       c.style.width = `${c.getBoundingClientRect().width}px`;
       c.style.justifyContent = 'flex-end';
       t.nodeValue = `${fmt(from)} `;
-      setTimeout(() => {
+      later(() => {
         count(t, from, to, 600, (v) => `${fmt(v)} `);
-        setTimeout(() => { c.style.width = ''; c.style.justifyContent = ''; }, 650);
+        later(() => { c.style.width = ''; c.style.justifyContent = ''; }, 650);
       }, d + 200);
     }
     if (i === 0) {
       A($('.rk', row), [{ scale: '2.2', textShadow: '0 0 18px #F6C344' }, { scale: '1', textShadow: '0 0 0 transparent' }], { duration: 600, delay: d + 160, easing: BACK });
-      setTimeout(() => row.isConnected && burst($('.rk', row), 10, 46), d + 340);
+      later(() => row.isConnected && burst($('.rk', row), 10, 46), d + 340);
     }
   });
   if (RM) return;
   const done = (n - 1) * STEP + LAND + 150;
-  setTimeout(() => {
+  later(() => {
     if (!rows[0].isConnected) return;
     let k = 0;
     rows.forEach((row, i) => {
@@ -655,18 +672,18 @@ wrapAct(async (a, d, go) => {
       A(c, [{ opacity: 0, transform: 'scale(.5) rotate(-4deg)' }, { opacity: 1, transform: 'scale(1.08) rotate(1.5deg)', offset: 0.6 }, { transform: 'none' }], { duration: 520, delay: d, easing: 'ease-out' });
       const sp = $('.wn span', c), to = numOf(sp);
       sp.firstChild.nodeValue = '0';
-      setTimeout(() => count(sp.firstChild, 0, to, 420), d + 150);
+      later(() => count(sp.firstChild, 0, to, 420), d + 150);
       A($('.wn .coin', c), [{ transform: 'perspective(80px) rotateY(-720deg) scale(.4)' }, { transform: 'none' }], { duration: 700, delay: d + 150 });
-      setTimeout(() => {
+      later(() => {
         if (!c.isConnected) return;
-        const from = center($('.wn', c)), dest = center(netCoin);
-        for (let k = 0; k < 6; k++) flyCoin(from, dest, { delay: k * 55, dur: 520, lift: 70, size: 18, end: 0.8 });
-        setTimeout(() => { setTotal(total + wins[i], 360); A(netCoin, [{ transform: 'scale(1.5) rotate(-20deg)' }, { transform: 'none' }], { duration: 360, easing: BACK }); A(netEl, [{ transform: 'scale(1.18)' }, { transform: 'none' }], { duration: 320 }); }, 470);
+        const from = $('.wn .coin', c) || $('.wn', c);
+        for (let k = 0; k < 6; k++) flyCoin(from, netCoin, { delay: k * 55, dur: 520, lift: 70, size: 18, end: 0.8 });
+        later(() => { setTotal(total + wins[i], 360); A(netCoin, [{ transform: 'scale(1.5) rotate(-20deg)' }, { transform: 'none' }], { duration: 360, easing: BACK }); A(netEl, [{ transform: 'scale(1.18)' }, { transform: 'none' }], { duration: 320 }); }, 470);
       }, d + 560);
     });
     t0 += cards.length * 760 + (cards.length ? 700 : 0);
     [lossH, ...losses].forEach((x, i) => A(x, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 450, delay: t0 + i * 120, easing: 'ease-out' }));
-    if (lossAmt) setTimeout(() => setTotal(total - lossAmt, 650), t0 + 250);
+    if (lossAmt) later(() => setTotal(total - lossAmt, 650), t0 + 250);
     const tb = t0 + losses.length * 120 + 350;
     A(goBtn, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 380, delay: tb });
     A(goBtn, [{ transform: 'none' }, { transform: 'scale(1.05) rotate(-1.5deg)' }, { transform: 'scale(1.05) rotate(1.5deg)' }, { transform: 'none' }], { duration: 520, delay: tb + 700, fill: 'none' });

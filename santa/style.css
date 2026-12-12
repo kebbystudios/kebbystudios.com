@@ -260,7 +260,10 @@ nav.bottom { view-transition-name: tabbar; }
 ::view-transition-group(tabbar), ::view-transition-old(tabbar), ::view-transition-new(tabbar) { animation: none; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 180ms; }
 /* old screen leaves quickly; the new one arrives just after, so text never overlaps */
-/* The ornament reveal between screens is done in motion.js. */
+/* Ornament reveal: the new screen opens in a circle from the spot you tapped. */
+html[data-vt=fwd]::view-transition-old(root), html[data-vt=back]::view-transition-old(root) { animation: none; }
+html[data-vt=fwd]::view-transition-new(root), html[data-vt=back]::view-transition-new(root) { animation: vt-circle 480ms cubic-bezier(.65, 0, .35, 1) both; }
+@keyframes vt-circle { from { clip-path: circle(0 at var(--tx, 50%) var(--ty, 50%)); } to { clip-path: circle(140vmax at var(--tx, 50%) var(--ty, 50%)); } }
 
 /* Mantel A: the shelf is the Yes/No scoreboard */
 .mantel .shelf { height: 30px; display: flex; z-index: 2; background: none; }
@@ -456,7 +459,8 @@ nav.bottom { view-transition-name: tabbar; }
 .fx-confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 55; pointer-events: none; }
 .fx-wallet { position: fixed; left: 50%; top: calc(var(--safe-top) + 6px); z-index: 45; display: flex; align-items: center; gap: 8px; padding: 8px 16px 8px 10px; border-radius: 999px; background: var(--cream); color: var(--ink); font: 400 28px/1 var(--display); box-shadow: 0 0 0 3px var(--gold), 0 10px 24px rgba(0,0,0,.35); transform: translate(-50%, 0); pointer-events: none; }
 .fx-ghost { pointer-events: none; }
-body:has(.fx-wallet) #toast { top: calc(var(--safe-top) + 100px); }
+/* The wallet sits just under the hanging toast and slides out from behind it. */
+.fx-wallet { top: calc(var(--safe-top) + 100px); z-index: 29; }
 
 /* Yes/No spotlight: your pick a touch bigger, the other small and dim */
 .orn.lg { transition: scale .3s, opacity .3s; }
