@@ -466,8 +466,10 @@ function adminEventBox(e) {
   if (e.status === 'resolved' || e.status === 'cancelled') return '';
   const ed = ui.edit[e.id] || (ui.edit[e.id] = { mode: 'prob' });
   const hasBets = S.bets.some((b) => b.event_id === e.id);
-  return `<section class="card tin cream" style="margin-top: 14px">
-    <h2 class="sec" style="color: var(--red)">ADMIN</h2>
+  const openAcc = ui.adminOpen === e.id;
+  const head = `<button class="acc" data-act="admacc" data-id="${e.id}" aria-expanded="${openAcc}" aria-controls="adm-body"><span class="sec">ADMIN</span><span class="acc-sub">${openAcc ? 'Edit, settle, or invalidate' : e.status === 'draft' ? 'Draft · tap to edit or publish' : 'Tap to edit, settle, or invalidate'}</span>${icon('back', 20, 2.6)}</button>`;
+  if (!openAcc) return `<section class="card tin cream adm closed" style="margin-top: 14px">${head}</section>`;
+  return `<section class="card tin cream adm" style="margin-top: 14px">${head}<div class="acc-body" id="adm-body">
     <label class="f" for="ed-title">Event</label><input class="in" id="ed-title" value="${esc(ed.title ?? e.title)}" data-bind="edtitle" data-id="${e.id}">
     ${oddsInputs('ed', ed, e)}
     <div class="row">
@@ -487,7 +489,7 @@ function adminEventBox(e) {
       <button class="btn ghost sm" style="color: var(--ink); border-color: var(--ink)" data-act="cancelev" data-id="${e.id}">INVALIDATE</button>
       ${!hasBets ? `<button class="btn ghost sm" style="color: var(--ink); border-color: var(--ink)" data-act="deleteev" data-id="${e.id}">DELETE</button>` : ''}
     </div>
-  </section>`;
+  </div></section>`;
 }
 
 
@@ -1083,10 +1085,15 @@ async function act(a, d = {}) {
         if (r && route().name === 'e') go('#/');
       });
       break;
+    case 'admacc': {
+      ui.adminOpen = ui.adminOpen === id ? null : id;
+      render();
+      if (ui.adminOpen) { const sec = app.querySelector('.adm'); if (sec) sec.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'nearest' }); }
+      break;
+    }
     case 'reset':
-      confirmSheet('Reset the whole game?', 'Deletes every bet and puts everyone back to the starting coins. Type RESET to confirm.', 'RESET', () =>
-(typed) =>
-        rpc('admin_reset_game', { p_pin: pin(), p_confirm: typed }, 'Game reset.'), 'Type RESET');
+      confirmSheet('Reset the whole game?', 'Deletes every bet and all history, puts everyone back to the starting coins, and reopens settled and invalidated events. Odds, times, and cash-out settings stay as they are. Type RESET to confirm.', 'RESET', (typed) =>
+        rpc('admin_reset_game', { p_pin: pin(), p_confirm: typed }, 'Game reset. Everyone’s back to the starting coins.'), 'Type RESET');
       break;
     case 'tbl-filter': ui.tbl.filter = d.f; render(); break;
     case 'tbl-selall': {
@@ -1167,6 +1174,8 @@ function navDirection(from, to) {
 }
 function onRoute() {
   const to = route();
+  ui.adminOpen = null; // the admin panel starts closed every time an event is opened
+  ui.edit = {};
   const dir = reduceMotion() ? 'fade' : navDirection(lastRoute, to);
   if (to.name === 'e' && lastRoute && lastRoute.name !== 'e') ui.backTo = lastRoute.name === 'markets' ? '#/' : `#/${lastRoute.name}`;
   lastRoute = to;
