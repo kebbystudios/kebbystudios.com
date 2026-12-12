@@ -333,22 +333,39 @@ function settledLine(eid, pid) {
   return `You: ${d > 0 ? '+' : d < 0 ? '−' : '±'}${fmt(Math.abs(d))}`;
 }
 
-// Fair Isle stocking body (the cuff is an HTML name tag above it). Bigger bets
-// make a longer, slightly wider stocking; f is 0..1. The viewBox is centered on
-// the leg so the name tag sits right over it.
+// Stocking geometry. Every stocking has the same width: the leg is as wide as
+// the name tag for the longest name. Only the length changes with the bet.
+const CUFF_FONT = "400 14px 'Jersey 10'";
+function sockLeg() {
+  const fontReady = document.fonts && document.fonts.check(CUFF_FONT);
+  const key = S.players.map((p) => p.name).join('|') + fontReady;
+  if (sockLeg.key === key) return sockLeg.v;
+  const cx = sockLeg.cx || (sockLeg.cx = document.createElement('canvas').getContext('2d'));
+  cx.font = CUFF_FONT;
+  const widest = Math.max(0, ...S.players.map((p) => cx.measureText(p.name.toUpperCase()).width));
+  sockLeg.key = key;
+  sockLeg.v = Math.min(40, Math.max(30, Math.ceil(widest + 6) - 4)); // cuff = leg + 4
+  return sockLeg.v;
+}
+// Leg runs x 0..32 in the viewBox; the toe pokes out to 44. f is 0..1.
+function sockSize(f) {
+  const leg = sockLeg(), k = leg / 32, L = Math.round(32 * f);
+  return { leg, k, L, w: Math.round(44 * k), h: Math.round((53 + L) * k) };
+}
 function stockingSVG(f, side, uid) {
-  const L = Math.round(36 * f), w = Math.round(42 + 12 * f), h = Math.round(w * (51 + L) / 55);
+  const { k, L, w, h } = sockSize(f);
   const body = side ? '#C41E3A' : '#FFF6E6';
   const band = side ? '#FFF6E6' : '#C41E3A';
-  const P = `M4 9H31V${34 + L}Q31 ${43 + L} 39 ${45 + L}Q45 ${47 + L} 45 ${52.5 + L}Q45 ${59 + L} 36 ${59 + L}H15Q4 ${59 + L} 4 ${47 + L}Z`;
-  return `<svg class="sock" width="${w}" height="${h}" viewBox="-10 9 55 ${51 + L}" aria-hidden="true"><defs>
+  const P = `M0 0H32V${30 + L}Q32 ${38 + L} 38 ${40 + L}Q44 ${42 + L} 44 ${47 + L}Q44 ${53 + L} 36 ${53 + L}H11Q0 ${53 + L} 0 ${42 + L}Z`;
+  // shift right so the leg (not the leg + toe) sits under the name tag
+  return `<svg class="sock" width="${w}" height="${h}" viewBox="-.5 -.5 45 ${54 + L}" style="left: ${(6 * k).toFixed(1)}px" aria-hidden="true"><defs>
     <clipPath id="c${uid}"><path d="${P}"/></clipPath>
     <pattern id="z${uid}" width="6" height="5" patternUnits="userSpaceOnUse"><path d="M0 4L3 1L6 4" fill="none" stroke="${band}" stroke-width="1.3"/></pattern>
     <pattern id="d${uid}" width="5" height="5" patternUnits="userSpaceOnUse"><rect x="2" y="2" width="1.4" height="1.4" fill="${band}"/></pattern></defs>
     <path d="${P}" fill="${body}" stroke="rgba(0,0,0,.25)" stroke-width="1"/>
-    <g clip-path="url(#c${uid})"><rect x="0" y="15" width="46" height="5" fill="url(#z${uid})"/><rect x="0" y="22" width="46" height="${9 + Math.round(L * 0.4)}" fill="url(#d${uid})" opacity=".8"/>
-      <g transform="translate(17.5 ${37 + Math.round(L * 0.7)})" stroke="${band}" stroke-width="1.4" stroke-linecap="round"><path d="M0 -5V5M-5 0H5M-3.5 -3.5L3.5 3.5M3.5 -3.5L-3.5 3.5"/></g>
-      <rect x="0" y="${46 + L}" width="46" height="5" fill="url(#z${uid})"/></g></svg>`;
+    <g clip-path="url(#c${uid})"><rect x="0" y="6" width="45" height="5" fill="url(#z${uid})"/><rect x="0" y="13" width="45" height="${9 + Math.round(L * 0.4)}" fill="url(#d${uid})" opacity=".8"/>
+      <g transform="translate(16 ${29 + Math.round(L * 0.7)})" stroke="${band}" stroke-width="1.5" stroke-linecap="round"><path d="M0 -5V5M-5 0H5M-3.5 -3.5L3.5 3.5M3.5 -3.5L-3.5 3.5"/></g>
+      <rect x="0" y="${41 + L}" width="45" height="5" fill="url(#z${uid})"/></g></svg>`;
 }
 // No bet yet: a tiny plain red-and-white stocking, nothing else.
 const tinySock = () => `<svg class="sock" width="13" height="18" viewBox="-5 1 45 59" aria-hidden="true"><path d="M7 9H28V36Q28 44 35 46Q40 47.5 40 52.5Q40 59 32 59H17Q7 59 7 48Z" fill="#C41E3A" stroke="rgba(0,0,0,.25)" stroke-width="1.5"/><rect x="4" y="1" width="27" height="12" rx="3" fill="#FFF6E6"/></svg>`;
@@ -356,14 +373,26 @@ const tinySock = () => `<svg class="sock" width="13" height="18" viewBox="-5 1 4
 function mantel(e) {
   const t = now();
   const maxBet = (S.settings && S.settings.max_bet) || 500;
-  const rows = S.players.map((p) => ({ p, pos: position(e.id, p.id, t) }));
+  const done = e.status === 'resolved' || e.status === 'cancelled';
+  // Once settled, the mantel keeps showing the bets that were hanging when it settled.
+  const posOf = (pid) => {
+    if (!done) return position(e.id, pid, t);
+    const ls = S.bets.filter((b) => b.event_id === e.id && b.player_id === pid && b.state !== 'cashed_out');
+    return ls.length ? { side: ls[0].side, stake: ls.reduce((a, b) => a + b.stake, 0) } : null;
+  };
+  const rows = S.players.map((p) => ({ p, pos: posOf(p.id) }));
   rows.sort((a, b) => (b.pos ? b.pos.stake : 0) - (a.pos ? a.pos.stake : 0) || a.p.sort - b.p.sort);
+  const fOf = (pos) => Math.sqrt(Math.min(1, pos.stake / maxBet));
+  const leg = sockLeg();
+  const tallest = Math.max(0, ...rows.filter((r) => r.pos).map((r) => sockSize(fOf(r.pos)).h));
+  // Shelf 30 + hook 8 + name tag 14 + stocking + amount 26, then the fireplace (146) right below.
+  const mantelH = (tallest ? 30 + 8 + 14 + tallest + 26 : 30 + 8 + 18) + 10 + 146;
   const stockings = rows.map(({ p, pos }) => {
     const me = p.id === meId() ? ' me' : '';
     if (!pos) return `<div class="stk none${me}" data-stk="${p.id}" aria-label="${esc(p.name)}: no bet"><div class="hook"></div>${tinySock()}</div>`;
-    const f = Math.sqrt(Math.min(1, pos.stake / maxBet));
+    const f = fOf(pos);
     return `<div class="stk${me}" data-stk="${p.id}" aria-label="${esc(p.name)}: ${fmt(pos.stake)} on ${pos.side ? 'Yes' : 'No'}"><div class="hook"></div>
-      <div class="cuff ${pos.side ? 'y' : 'n'}">${esc(p.name.toUpperCase())}</div>${stockingSVG(f, pos.side, p.id)}
+      <div class="cuff ${pos.side ? 'y' : 'n'}" style="width: ${leg + 4}px">${esc(p.name.toUpperCase())}</div>${stockingSVG(f, pos.side, p.id)}
       <div class="lab ${pos.side ? 'y' : 'n'}">${fmt(pos.stake)}${coin(13)}</div></div>`;
   }).join('');
   const sum = (side) => rows.reduce((a, r) => a + (r.pos && r.pos.side === side ? r.pos.stake : 0), 0);
@@ -371,7 +400,7 @@ function mantel(e) {
   const share = y + n ? Math.min(75, Math.max(25, Math.round((y / (y + n)) * 100))) : 50;
   return `<section class="tin mantel-wrap" aria-label="Who bet what">
     <h2 class="sec">THE MANTEL</h2>
-    <div class="mantel">
+    <div class="mantel" style="height: ${mantelH}px">
       <div class="firebox"><div class="glow"></div><svg width="120" height="70" viewBox="0 0 120 70" aria-hidden="true">
         <path class="fl f3" d="M34 30C40 40 46 44 44 54C43 60 38 63 34 63C29 63 26 59 26 54C26 46 31 42 34 30Z" fill="#FF6A1A"/>
         <path class="fl f4" d="M88 26C94 38 98 42 96 53C95 59 91 63 87 63C82 63 78 59 78 53C78 45 84 40 88 26Z" fill="#FF6A1A"/>
@@ -381,8 +410,27 @@ function mantel(e) {
       <div class="hearth"></div>
       <div class="shelf" aria-label="Yes ${fmt(y)}, No ${fmt(n)}"><span class="y" style="width: ${share}%">YES ${fmt(y)}${coin(15)}</span><span class="n">${coin(15)}${fmt(n)} NO</span></div>
       <div class="stockings">${stockings}</div>
-    </div>
+    </div>${done ? results(e) : ''}
   </section>`;
+}
+
+// Who won or lost what on a settled event, biggest winner first.
+function results(e) {
+  const by = new Map();
+  for (const b of S.bets.filter((x) => x.event_id === e.id)) {
+    const r = by.get(b.player_id) || { side: b.side, stake: 0, back: 0, states: new Set() };
+    r.stake += b.stake; r.back += b.returned || 0; r.states.add(b.state); by.set(b.player_id, r);
+  }
+  if (!by.size) return '<div class="results empty-r">Nobody bet on this one.</div>';
+  const label = (st) => st.has('won') ? 'Won' : st.has('lost') ? 'Lost' : st.has('refunded') ? 'Refunded' : st.has('cashed_out') ? 'Cashed out' : 'Open';
+  const rows = [...by].map(([pid, r]) => ({ p: S.players.find((x) => x.id === pid), ...r, net: r.back - r.stake }))
+    .filter((r) => r.p).sort((a, b) => b.net - a.net || b.stake - a.stake);
+  return `<table class="results"><caption>${e.status === 'cancelled' ? 'INVALIDATED · EVERYONE GOT THEIR COINS BACK' : `IT WAS ${e.outcome ? 'YES' : 'NO'} · RESULTS`}</caption>
+    <thead><tr><th scope="col">Who</th><th scope="col">Bet</th><th scope="col">Got back</th><th scope="col">Won / lost</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr class="${r.p.id === meId() ? 'me' : ''}"><th scope="row">${esc(r.p.name)}<small>${label(r.states)}</small></th>
+      <td><span class="sd ${r.side ? 'y' : 'n'}">${r.side ? 'YES' : 'NO'}</span> ${fmt(r.stake)}</td><td>${fmt(r.back)}</td>
+      <td class="net ${r.net > 0 ? 'up' : r.net < 0 ? 'down' : ''}">${r.net > 0 ? '+' : r.net < 0 ? '−' : '±'}${fmt(Math.abs(r.net))}${coin(14)}</td></tr>`).join('')}
+    </tbody></table>`;
 }
 
 function viewEvent(id) {
@@ -689,7 +737,7 @@ function viewCoins() {
     <div class="gift" aria-label="${fmt(total)} coins">
       <div class="box"></div><div class="rib"></div><div class="lid"></div><div class="rib lidrib"></div>
       <svg class="bow" width="100" height="44" viewBox="0 0 100 44" aria-hidden="true"><path d="M50 40C30 6 6 6 8 22C10 36 36 38 50 40Z" fill="#F6C344" stroke="#C9A13A" stroke-width="2"/><path d="M50 40C70 6 94 6 92 22C90 36 64 38 50 40Z" fill="#F6C344" stroke="#C9A13A" stroke-width="2"/><circle cx="50" cy="38" r="7" fill="#E0AE2E"/></svg>
-      <div class="tag"><div class="n">${fmt(total)}</div><div class="t">COINS · ${mineRk.tied ? 'TIE ' : ''}${ordinal(mineRk.place).toUpperCase()}${prize ? ' · ' + money(prize) + ' NOW' : ''}</div></div>
+      <div class="tag"><div class="n">${fmt(total)}</div><div class="t">COINS · ${ordinal(mineRk.place).toUpperCase()}${mineRk.tied ? ' (TIED)' : ''}${prize ? ' · ' + money(prize) + ' NOW' : ''}</div></div>
     </div>
     <div class="gift-stats">
       <div><div class="k">Free to bet</div><div class="v">${fmt(p.coins)}${coin(18)}</div></div>
@@ -706,9 +754,8 @@ function viewLeaders() {
   const split = s.payout_split || [];
   return `<div class="screen">${header()}
     <h1 class="big">LEADERS</h1>
-    <div class="sub">${Number(s.pot_usd) ? `${money(Number(s.pot_usd))} pot · ${split.length === 1 ? 'winner takes all' : `top ${split.length} split it ${split.join(' / ')}`}` : 'Prize pot not set yet'} · ranked by coins, open bets count at their stake${rk.some((r) => r.tied) ? ' · ties split their places’ prizes' : ''}</div>
     <section class="card tin ${rk.some((r) => r.tied) ? 'ties' : ''}" style="margin-top: 14px; padding: 6px 12px">
-      ${rk.map((r, i) => `<div class="lead ${r.id === meId() ? 'me' : ''}" style="${i === 0 ? 'border-top: 0' : ''}"><span class="rk">${r.tied ? `<small>TIE</small> ${r.place}` : r.place}</span><span class="nm">${esc(r.name)}${r.id === meId() ? ' <span style="font-size: 12px; font-weight: 500; color: var(--mint)">you</span>' : ''}</span><span class="c">${fmt(r.total)} ${coin(16)}</span><span class="pay">${r.prize ? money(r.prize) : ''}</span></div>`).join('')}
+      ${rk.map((r, i) => `<div class="lead ${r.id === meId() ? 'me' : ''}" style="${i === 0 ? 'border-top: 0' : ''}"><span class="rk">${r.tied ? `${r.place}<small>(Tied)</small>` : r.place}</span><span class="nm">${esc(r.name)}${r.id === meId() ? ' <span style="font-size: 12px; font-weight: 500; color: var(--mint)">you</span>' : ''}</span><span class="c">${fmt(r.total)} ${coin(16)}</span><span class="pay">${r.prize ? money(r.prize) : ''}</span></div>`).join('')}
     </section>
   </div>${nav('leaders')}`;
 }
@@ -1053,8 +1100,10 @@ async function act(a, d = {}) {
       confirmSheet(`${fmt(n)} on ${sideName(side).toUpperCase()}?`, `If ${sideName(side)}, you get <b>${fmt(back)}</b> back. This is locked in, but you can cash out early for less.`, 'BET', async () => {
         const oldSvg = app.querySelector(`.stk[data-stk="${meId()}"] .sock`);
         const oldH = oldSvg ? oldSvg.getBoundingClientRect().height : 0;
+        const oldMantel = app.querySelector('.mantel');
+        const oldMH = oldMantel ? oldMantel.getBoundingClientRect().height : 0;
         const r = await rpc('place_bet', { p_player: meId(), p_event: id, p_side: side, p_stake: n }, `Bet placed! ${fmt(n)} on ${sideName(side)}.`);
-        if (r) { ui.amt[id] = ''; render(); celebrate(meId(), oldH); }
+        if (r) { ui.amt[id] = ''; render(); celebrate(meId(), oldH, oldMH); }
       });
       break;
     }
@@ -1272,7 +1321,7 @@ document.addEventListener('touchend', (ev) => {
 
 // Bet placed: the mantel comes into view, coins drop into your stocking, and
 // the stocking grows from its old size to the new one with a little swing.
-async function celebrate(pid, oldH) {
+async function celebrate(pid, oldH, oldMH) {
   const stk = app.querySelector(`.stk[data-stk="${pid}"]`);
   const svg = stk && stk.querySelector('.sock');
   if (!svg) return;
@@ -1294,7 +1343,7 @@ async function celebrate(pid, oldH) {
     return;
   }
   const r = svg.getBoundingClientRect();
-  const tx = r.left + r.width * 0.5, ty = r.top + 2;
+  const tx = r.left + r.width * (16 / 44), ty = r.top + 2;
   for (let i = 0; i < N; i++) {
     const c = document.createElement('div');
     c.className = 'flycoin';
@@ -1311,6 +1360,8 @@ async function celebrate(pid, oldH) {
     ], { duration: FALL, delay: i * GAP, easing: 'cubic-bezier(.45,0,.8,.4)', fill: 'backwards' }).onfinish = () => c.remove();
   }
   const after = FALL * 0.85;
+  const mEl = stk.closest('.mantel'), newMH = mEl.getBoundingClientRect().height;
+  if (oldMH && Math.abs(oldMH - newMH) > 1) mEl.animate([{ height: `${oldMH}px` }, { height: `${newMH}px` }], { duration: 650, delay: after, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'backwards' });
   if (grow) {
     const a = svg.animate([{ transform: `scale(${grow})` }, { transform: 'scale(1)' }], { duration: 650, delay: after, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'forwards' });
     a.onfinish = () => { svg.style.transform = ''; a.cancel(); };
@@ -1329,6 +1380,7 @@ async function boot() {
     const { data } = await sb.rpc('admin_pin_is_set');
     S.pinSet = data !== false;
     render();
+    if (document.fonts) document.fonts.ready.then(() => render()); // stocking widths depend on the name font
   } catch (e) {
     console.error(e);
     app.innerHTML = `<div class="screen"><div class="brand">SANTA MARKET</div><h1 class="big">UH OH</h1><p class="sub">Couldn’t load the game. Check your connection and try again.</p><button class="btn gold" onclick="location.reload()">TRY AGAIN</button></div>`;
