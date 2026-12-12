@@ -305,15 +305,25 @@ function settledLine(eid, pid) {
   return `You: ${d > 0 ? '+' : d < 0 ? '−' : '±'}${fmt(Math.abs(d))}`;
 }
 
-function stockingSVG(h, side, isNone) {
-  const w = Math.round(h * 0.68);
-  const body = isNone ? '#7FA08C' : side ? '#C41E3A' : '#FFF6E6';
-  const cuff = isNone ? '#D8EBDD' : side ? '#FFF6E6' : '#C41E3A';
-  return `<svg width="${w}" height="${h}" viewBox="0 0 40 60" aria-hidden="true">
-    <path d="M7 9H28V36Q28 44 35 46Q40 47.5 40 52.5Q40 59 32 59H17Q7 59 7 48Z" fill="${body}" stroke="rgba(0,0,0,.25)" stroke-width="1"/>
-    <rect x="4" y="1" width="27" height="11" rx="3" fill="${cuff}" stroke="rgba(0,0,0,.2)" stroke-width="1"/>
-  </svg>`;
+// Fair Isle stocking body (the cuff is an HTML name tag above it). Bigger bets
+// make a longer, slightly wider stocking; f is 0..1. The viewBox is centered on
+// the leg so the name tag sits right over it.
+function stockingSVG(f, side, uid) {
+  const L = Math.round(40 * f), w = Math.round(34 + 12 * f), h = Math.round(w * (51 + L) / 45);
+  const body = side ? '#C41E3A' : '#FFF6E6';
+  const band = side ? '#FFF6E6' : '#C41E3A';
+  const P = `M7 9H28V${36 + L}Q28 ${44 + L} 35 ${46 + L}Q40 ${47.5 + L} 40 ${52.5 + L}Q40 ${59 + L} 32 ${59 + L}H17Q7 ${59 + L} 7 ${48 + L}Z`;
+  return `<svg class="sock" width="${w}" height="${h}" viewBox="-5 9 45 ${51 + L}" aria-hidden="true"><defs>
+    <clipPath id="c${uid}"><path d="${P}"/></clipPath>
+    <pattern id="z${uid}" width="6" height="5" patternUnits="userSpaceOnUse"><path d="M0 4L3 1L6 4" fill="none" stroke="${band}" stroke-width="1.3"/></pattern>
+    <pattern id="d${uid}" width="5" height="5" patternUnits="userSpaceOnUse"><rect x="2" y="2" width="1.4" height="1.4" fill="${band}"/></pattern></defs>
+    <path d="${P}" fill="${body}" stroke="rgba(0,0,0,.25)" stroke-width="1"/>
+    <g clip-path="url(#c${uid})"><rect x="0" y="15" width="40" height="5" fill="url(#z${uid})"/><rect x="0" y="22" width="40" height="${9 + Math.round(L * 0.4)}" fill="url(#d${uid})" opacity=".8"/>
+      <g transform="translate(17.5 ${37 + Math.round(L * 0.7)})" stroke="${band}" stroke-width="1.2" stroke-linecap="round"><path d="M0 -4V4M-4 0H4M-2.8 -2.8L2.8 2.8M2.8 -2.8L-2.8 2.8"/></g>
+      <rect x="0" y="${46 + L}" width="40" height="5" fill="url(#z${uid})"/></g></svg>`;
 }
+// No bet yet: a tiny plain red-and-white stocking, nothing else.
+const tinySock = () => `<svg class="sock" width="13" height="18" viewBox="-5 1 45 59" aria-hidden="true"><path d="M7 9H28V36Q28 44 35 46Q40 47.5 40 52.5Q40 59 32 59H17Q7 59 7 48Z" fill="#C41E3A" stroke="rgba(0,0,0,.25)" stroke-width="1.5"/><rect x="4" y="1" width="27" height="12" rx="3" fill="#FFF6E6"/></svg>`;
 
 function mantel(e) {
   const t = now();
@@ -321,14 +331,16 @@ function mantel(e) {
   const rows = S.players.map((p) => ({ p, pos: position(e.id, p.id, t) }));
   rows.sort((a, b) => (b.pos ? b.pos.stake : 0) - (a.pos ? a.pos.stake : 0) || a.p.sort - b.p.sort);
   const stockings = rows.map(({ p, pos }) => {
-    const h = pos ? Math.round(40 + 60 * Math.sqrt(Math.min(1, pos.stake / maxBet))) : 18;
-    const lab = pos ? `<span style="color: ${pos.side ? '#FFB0BC' : '#FFF6E6'}">${pos.side ? 'YES' : 'NO'} ${fmt(pos.stake)}</span>` : `<span class="zero">0 ${coin(13)}</span>`;
-    return `<div class="stk ${p.id === meId() ? 'me' : ''}" data-stk="${p.id}"><div class="hook"></div>${stockingSVG(h, pos && pos.side, !pos)}<div class="lab"><b>${esc(p.name)}</b>${lab}</div></div>`;
+    const me = p.id === meId() ? ' me' : '';
+    if (!pos) return `<div class="stk none${me}" data-stk="${p.id}" aria-label="${esc(p.name)}: no bet"><div class="hook"></div>${tinySock()}</div>`;
+    const f = Math.sqrt(Math.min(1, pos.stake / maxBet));
+    return `<div class="stk${me}" data-stk="${p.id}" aria-label="${esc(p.name)}: ${fmt(pos.stake)} on ${pos.side ? 'Yes' : 'No'}"><div class="hook"></div>
+      <div class="cuff ${pos.side ? 'y' : 'n'}">${esc(p.name.toUpperCase())}</div>${stockingSVG(f, pos.side, p.id)}
+      <div class="lab ${pos.side ? 'y' : 'n'}">${fmt(pos.stake)}${coin(13)}</div></div>`;
   }).join('');
-  const yes = rows.filter((r) => r.pos && r.pos.side);
-  const no = rows.filter((r) => r.pos && !r.pos.side);
-  const sum = (rs) => rs.reduce((a, r) => a + r.pos.stake, 0);
-  const none = rows.filter((r) => !r.pos).map((r) => r.p.name);
+  const sum = (side) => rows.reduce((a, r) => a + (r.pos && r.pos.side === side ? r.pos.stake : 0), 0);
+  const y = sum(true), n = sum(false);
+  const share = y + n ? Math.min(75, Math.max(25, Math.round((y / (y + n)) * 100))) : 50;
   return `<section class="tin mantel-wrap" aria-label="Who bet what">
     <h2 class="sec">THE MANTEL</h2>
     <div class="mantel">
@@ -339,10 +351,9 @@ function mantel(e) {
         <path class="fl f2" d="M60 24C66 36 72 40 70 52C69 59 64 62 60 62C55 62 50 59 50 52C50 44 56 40 60 24Z" fill="#FFD23F"/>
         <rect x="18" y="60" width="84" height="9" rx="4" fill="#5A2E17"/><rect x="30" y="56" width="60" height="7" rx="3.5" fill="#6E3A1E"/></svg></div>
       <div class="hearth"></div>
-      <div class="shelf"></div>
+      <div class="shelf" aria-label="Yes ${fmt(y)}, No ${fmt(n)}"><span class="y" style="width: ${share}%">YES ${fmt(y)}${coin(15)}</span><span class="n">${coin(15)}${fmt(n)} NO</span></div>
       <div class="stockings">${stockings}</div>
     </div>
-    <div class="totals"><span><b style="color: #FFB0BC">Yes ${fmt(sum(yes))}</b> (${yes.length}) · <b style="color: #FFF6E6">No ${fmt(sum(no))}</b> (${no.length})</span><span>${none.length ? esc(none.join(', ')) + (none.length === 1 ? ' hasn’t' : ' haven’t') + ' bet' : 'Everyone’s in!'}</span></div>
   </section>`;
 }
 
@@ -619,7 +630,7 @@ function viewCoins() {
     const label = { active: 'Open', won: 'Won', lost: 'Lost', refunded: 'Refunded', cashed_out: 'Cashed out' }[b.state];
     const when = new Date(b.settled_at || b.placed_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     return `<a class="hist" href="#/e/${b.event_id}"><div><div class="d">${when} · ${label} · ${fmt(b.stake)} on ${sideName(b.side)} at ${odds(b.odds)}</div><div class="tt">${esc(e.title)}</div></div>
-      <span class="amt" style="color: ${d === null ? 'var(--cream)' : d > 0 ? 'var(--gold)' : d < 0 ? '#FFB0BC' : 'var(--mint)'}">${d === null ? fmt(b.stake) : (d > 0 ? '+' : d < 0 ? '−' : '±') + fmt(Math.abs(d))}</span></a>`;
+      <span class="amt ${d === null ? '' : d > 0 ? 'up' : d < 0 ? 'down' : 'even'}">${d === null ? fmt(b.stake) : (d > 0 ? '+' : d < 0 ? '−' : '±') + fmt(Math.abs(d))}</span></a>`;
   });
   const total = p.coins + open;
   const tiedWith = rk.filter((r) => r.id !== p.id && r.total === total);
@@ -633,16 +644,17 @@ function viewCoins() {
   else standing = `${fmt(above.total - total)} behind ${esc(above.name)}${below ? ` · ${fmt(total - below.total)} ahead of ${esc(below.name)}` : ''}`;
   return `<div class="screen">${header()}
     <h1 class="big">MY COINS</h1>
-    <div class="bauble-row">
-      <div class="bauble"><span class="n">${fmt(p.coins + open)}</span><span style="font-size: 13px; font-weight: 700">coins</span></div>
-      <div style="display: flex; flex-direction: column; gap: 8px">
-        <div class="stat"><div style="color: var(--pink); font-weight: 600">Free to bet</div><div class="v">${fmt(p.coins)}</div></div>
-        <div class="stat"><div style="color: var(--pink); font-weight: 600">Hanging in bets</div><div class="v">${fmt(open)}</div></div>
-        <div class="chip" style="align-self: flex-start; height: auto; padding: 4px 12px; background: var(--green); font: 400 20px/1.2 var(--display)">${mineRk.tied ? 'T-' : ''}${ordinal(mineRk.place).toUpperCase()}${prize ? ' · ' + money(prize) + ' NOW' : ''}</div>
-      </div>
+    <div class="gift" aria-label="${fmt(total)} coins">
+      <div class="box"></div><div class="rib"></div><div class="lid"></div><div class="rib lidrib"></div>
+      <svg class="bow" width="100" height="44" viewBox="0 0 100 44" aria-hidden="true"><path d="M50 40C30 6 6 6 8 22C10 36 36 38 50 40Z" fill="#F6C344" stroke="#C9A13A" stroke-width="2"/><path d="M50 40C70 6 94 6 92 22C90 36 64 38 50 40Z" fill="#F6C344" stroke="#C9A13A" stroke-width="2"/><circle cx="50" cy="38" r="7" fill="#E0AE2E"/></svg>
+      <div class="tag"><div class="n">${fmt(total)}</div><div class="t">COINS · ${mineRk.tied ? 'T-' : ''}${ordinal(mineRk.place).toUpperCase()}${prize ? ' · ' + money(prize) + ' NOW' : ''}</div></div>
     </div>
-    <div class="sub" style="margin-top: 12px">${standing}. Started with ${fmt(S.settings.starting_coins)}.</div>
-    <section class="card tin" style="margin-top: 14px; padding: 10px 14px 4px"><h2 class="sec">HISTORY</h2>${rows.join('') || '<div class="empty" style="padding: 14px 0">No bets yet.</div>'}</section>
+    <div class="gift-stats">
+      <div><div class="k">Free to bet</div><div class="v">${fmt(p.coins)}${coin(18)}</div></div>
+      <div><div class="k">In bets</div><div class="v">${fmt(open)}${coin(18)}</div></div>
+    </div>
+    <div class="sub" style="margin-top: 10px">${standing}. Started with ${fmt(S.settings.starting_coins)}.</div>
+    <section class="card cream tin hist-light" style="margin-top: 12px; padding: 10px 14px 4px"><h2 class="sec">HISTORY</h2>${rows.join('') || '<div class="empty" style="padding: 14px 0">No bets yet.</div>'}</section>
   </div>${nav('coins')}`;
 }
 
@@ -975,7 +987,7 @@ async function act(a, d = {}) {
       if (!n || n <= 0) return toast('Enter how many coins to bet.', true);
       const back = Math.floor(n * (side ? e.yes_odds : e.no_odds));
       confirmSheet(`${fmt(n)} on ${sideName(side).toUpperCase()}?`, `If ${sideName(side)}, you get <b>${fmt(back)}</b> back. This is locked in, but you can cash out early for less.`, 'BET', async () => {
-        const oldSvg = app.querySelector(`.stk[data-stk="${meId()}"] svg`);
+        const oldSvg = app.querySelector(`.stk[data-stk="${meId()}"] .sock`);
         const oldH = oldSvg ? oldSvg.getBoundingClientRect().height : 0;
         const r = await rpc('place_bet', { p_player: meId(), p_event: id, p_side: side, p_stake: n }, `Bet placed! ${fmt(n)} on ${sideName(side)}.`);
         if (r) { ui.amt[id] = ''; render(); celebrate(meId(), oldH); }
@@ -1191,7 +1203,7 @@ document.addEventListener('touchend', (ev) => {
 // the stocking grows from its old size to the new one with a little swing.
 async function celebrate(pid, oldH) {
   const stk = app.querySelector(`.stk[data-stk="${pid}"]`);
-  const svg = stk && stk.querySelector('svg');
+  const svg = stk && stk.querySelector('.sock');
   if (!svg) return;
   const reduce = reduceMotion();
   const N = 6, FALL = 520, GAP = 55;
@@ -1211,7 +1223,7 @@ async function celebrate(pid, oldH) {
     return;
   }
   const r = svg.getBoundingClientRect();
-  const tx = r.left + r.width * 0.42, ty = r.top + Math.min(r.height * 0.12, 8);
+  const tx = r.left + r.width * 0.5, ty = r.top + 2;
   for (let i = 0; i < N; i++) {
     const c = document.createElement('div');
     c.className = 'flycoin';
@@ -1232,6 +1244,8 @@ async function celebrate(pid, oldH) {
     const a = svg.animate([{ transform: `scale(${grow})` }, { transform: 'scale(1)' }], { duration: 650, delay: after, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'forwards' });
     a.onfinish = () => { svg.style.transform = ''; a.cancel(); };
   }
+  const cuff = stk.querySelector('.cuff');
+  if (cuff && grow) cuff.animate([{ transform: 'scale(.7)', opacity: .6 }, { transform: 'scale(1)', opacity: 1 }], { duration: 420, delay: after, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'backwards' });
   stk.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(-7deg)' }, { transform: 'rotate(5deg)' }, { transform: 'rotate(-2deg)' }, { transform: 'rotate(0)' }],
     { duration: 700, delay: after + (N - 1) * GAP * 0.5, easing: 'ease-out' });
   lab.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.18)' }, { transform: 'scale(1)' }], { duration: 380, delay: after + (N - 1) * GAP, easing: 'cubic-bezier(.16,1,.3,1)' });
