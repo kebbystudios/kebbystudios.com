@@ -525,46 +525,50 @@ onRender(({ arrived, route: r }) => {
   $$('.hist').forEach((h, i) => A(h, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 360, delay: 300 + i * 50 }));
 });
 
-/* Leaders arriving: rows land from last place up; first place gets a gold flash.
-   Uses the translate property so it stacks with the rank moves below. */
+/* Leaders arriving: a podium finish. Rows rise into place one at a time from last place up to first,
+   totals count from what you last saw, and first place lands last with a gold flash.
+   Then what moved since your last look: climbers lift with a gold ring, fallers dip, and the ▲/▼ chips pop. */
 onRender(({ arrived, route: r }) => {
   if (r.name !== 'leaders' || !arrived) return;
   const rows = $$('.board .lead'), n = rows.length;
-  rows.forEach((row, i) => {
-    const d = (n - 1 - i) * 110;
-    A(row, [{ opacity: 0, translate: '0 16px' }, { opacity: 1, translate: '0 0' }], { duration: 400, delay: d });
-    if (i === 0) { A($('.rk', row), [{ scale: '2.2', textShadow: '0 0 18px #F6C344' }, { scale: '1', textShadow: '0 0 0 transparent' }], { duration: 600, delay: d + 120, easing: BACK }); setTimeout(() => burst($('.rk', row), 10, 46), d + 300); }
-  });
-});
-
-/* What moved since your last look: the board starts as you last saw it; climbers lift up and pass the others. */
-onRender(({ arrived, route: r }) => {
-  if (r.name !== 'leaders' || !arrived || RM) return;
-  const rows = $$('.board .lead');
-  if (rows.length < 2 || !rows.some((x) => x.dataset.was && Number(x.dataset.was) !== rows.indexOf(x) + 1)) return;
-  const step = rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top;
-  const newRk = rows.map((x) => $('.rk', x).innerHTML), newTot = rows.map((x) => numOf($('.c', x)));
+  if (!n) return;
+  const STEP = 150, LAND = 520;
   const mvs = $$('.board .mv');
-  mvs.forEach((m) => (m.style.opacity = 0));
-  rows.forEach((x, i) => {
-    x.style.transform = `translateY(${(Number(x.dataset.was) - 1 - i) * step}px)`;
-    $('.rk', x).textContent = x.dataset.was;
-    const t = textNode($('.c', x)); if (t) t.nodeValue = `${fmt(Number(x.dataset.wastotal))} `;
+  if (!RM) mvs.forEach((m) => (m.style.opacity = 0));
+  rows.forEach((row, i) => {
+    const d = (n - 1 - i) * STEP;
+    A(row, [{ opacity: 0, translate: '0 28px', scale: '.96' }, { opacity: 1, translate: '0 -4px', scale: '1', offset: 0.7 }, { opacity: 1, translate: '0 0', scale: '1' }], { duration: LAND, delay: d, easing: 'cubic-bezier(.2,.8,.3,1)' });
+    // Totals count from what you last saw. The box is locked to its final width so nothing shifts while digits change.
+    const c = $('.c', row), t = textNode(c), from = Number(row.dataset.wastotal), to = numOf(c);
+    if (!RM && t && row.dataset.wastotal !== '' && from !== to) {
+      c.style.width = `${c.getBoundingClientRect().width}px`;
+      c.style.justifyContent = 'flex-end';
+      t.nodeValue = `${fmt(from)} `;
+      setTimeout(() => {
+        count(t, from, to, 600, (v) => `${fmt(v)} `);
+        setTimeout(() => { c.style.width = ''; c.style.justifyContent = ''; }, 650);
+      }, d + 200);
+    }
+    if (i === 0) {
+      A($('.rk', row), [{ scale: '2.2', textShadow: '0 0 18px #F6C344' }, { scale: '1', textShadow: '0 0 0 transparent' }], { duration: 600, delay: d + 160, easing: BACK });
+      setTimeout(() => row.isConnected && burst($('.rk', row), 10, 46), d + 340);
+    }
   });
+  if (RM) return;
+  const done = (n - 1) * STEP + LAND + 150;
   setTimeout(() => {
     if (!rows[0].isConnected) return;
-    rows.forEach((x, i) => {
-      const dy = (Number(x.dataset.was) - 1 - i) * step;
-      x.style.transform = '';
-      $('.rk', x).innerHTML = newRk[i];
-      count(textNode($('.c', x)), Number(x.dataset.wastotal), newTot[i], 800, (n) => `${fmt(n)} `);
-      if (!dy) return;
-      const up = dy > 0;
-      A(x, [{ transform: `translateY(${dy}px)`, zIndex: up ? 3 : 1 }, { transform: `translateY(${dy / 2}px) scale(${up ? 1.06 : 0.97})`, boxShadow: up ? '0 8px 22px rgba(0,0,0,.35), 0 0 0 2px #F6C344' : 'none', opacity: up ? 1 : 0.6, zIndex: up ? 3 : 1, offset: 0.5 }, { transform: 'none', zIndex: up ? 3 : 1 }], { duration: 950, easing: 'cubic-bezier(.65,0,.35,1)' });
-      A($('.rk', x), [{ transform: 'scale(1.4)', color: up ? '#FFF6E6' : '#FFB0BC' }, { transform: 'none' }], { duration: 500, delay: 500 });
+    let k = 0;
+    rows.forEach((row, i) => {
+      const was = Number(row.dataset.was), now = i + 1;
+      if (!row.dataset.was || was === now) return;
+      const up = was > now, d = k++ * 90;
+      A(row, up
+        ? [{ translate: '0 0', scale: '1', boxShadow: '0 0 0 0 transparent' }, { translate: '0 -5px', scale: '1.03', boxShadow: '0 8px 20px rgba(0,0,0,.3), 0 0 0 2px #F6C344', offset: 0.4 }, { translate: '0 0', scale: '1', boxShadow: '0 0 0 0 transparent' }]
+        : [{ translate: '0 0' }, { translate: '0 4px', offset: 0.4 }, { translate: '0 0' }], { duration: 620, delay: d, easing: 'ease-in-out', fill: 'none' });
     });
-    $$('.board .mv').forEach((m, i) => { m.style.opacity = ''; A(m, [{ opacity: 0, transform: 'scale(.3)' }, { opacity: 1, transform: 'none' }], { duration: 380, delay: 700 + i * 60, easing: BACK }); });
-  }, 800);
+    mvs.forEach((m, i) => { m.style.opacity = ''; A(m, [{ opacity: 0, scale: '.3' }, { opacity: 1, scale: '1' }], { duration: 380, delay: 120 + i * 70, easing: BACK }); });
+  }, done);
 });
 
 /* Wins & losses feed: amounts count up, winners' coins hop, losses give a little shake. */
