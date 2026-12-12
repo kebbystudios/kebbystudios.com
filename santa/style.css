@@ -351,3 +351,21 @@ html[data-vt=back]::view-transition-new(root) { animation: vt-in-l 320ms cubic-b
 @keyframes resort { from { opacity: 0; transform: translateY(10px); } }
 .sortbar .shuf { width: 38px; height: 38px; padding: 0; justify-content: center; border-radius: 20px; border-color: var(--gold); color: var(--gold); }
 .sortbar .shuf.on { border-color: var(--gold); background: var(--gold); color: var(--red-dark); }
+
+/* coin slider */
+.coinslide { --tw: 44px; margin-top: 6px; }
+.cs-amt { display: flex; align-items: center; justify-content: center; gap: 6px; font: 400 44px/1 var(--display); color: var(--gold); }
+.cs-amt span { display: inline-block; min-width: 2.2ch; text-align: right; }
+.cs { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 48px; margin: 4px 0 0; background: transparent; touch-action: pan-y; }
+.cs:focus-visible { outline: none; }
+.cs::-webkit-slider-runnable-track { height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--gold) 0 calc(var(--tw) / 2 + (100% - var(--tw)) * var(--f)), var(--green-deep) 0); box-shadow: inset 0 2px 3px rgba(0,0,0,.35); }
+.cs::-moz-range-track { height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--gold) 0 calc(var(--tw) / 2 + (100% - var(--tw)) * var(--f)), var(--green-deep) 0); }
+.cs::-webkit-slider-thumb { -webkit-appearance: none; width: var(--tw); height: var(--tw); margin-top: calc((14px - var(--tw)) / 2); border: 0; border-radius: 50%; background: var(--thumb) center / 100% no-repeat; filter: drop-shadow(0 3px 3px rgba(0,0,0,.4)); transition: transform .12s ease-out; }
+.cs::-moz-range-thumb { width: var(--tw); height: var(--tw); border: 0; border-radius: 50%; background: var(--thumb) center / 100% no-repeat; }
+.cs:active::-webkit-slider-thumb { transform: scale(1.15) rotate(-12deg); }
+.cs:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--cream); }
+.cs-ticks { position: relative; height: 16px; margin-top: 2px; font-size: 12px; font-weight: 700; color: var(--mint); }
+.cs-ticks span { position: absolute; left: calc(var(--tw) / 2 + (100% - var(--tw)) * var(--t)); transform: translateX(-50%); }
+.ties .lead { grid-template-columns: 62px 1fr auto 56px; }
+.lead .rk { white-space: nowrap; }
+.lead .rk small { font-size: 20px; }

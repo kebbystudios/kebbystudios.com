@@ -146,6 +146,7 @@ const ICON = {
 };
 // The coin: gold disc, darker rim, embossed star. Used wherever coins show.
 // Chocolate gelt: foil coin with a crinkled edge and a pressed tree.
+const coinURL = () => 'data:image/svg+xml,' + encodeURIComponent(coin(40).replace('class="coin" ', 'xmlns="http://www.w3.org/2000/svg" '));
 const coin = (s = 16) => `<svg class="coin" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true"><path d="M23.60 12.00L22.33 13.16L23.31 14.58L21.82 15.43L22.45 17.03L20.81 17.53L21.07 19.23L19.35 19.35L19.23 21.07L17.53 20.81L17.03 22.45L15.43 21.82L14.58 23.31L13.16 22.33L12.00 23.60L10.84 22.33L9.42 23.31L8.57 21.82L6.97 22.45L6.47 20.81L4.77 21.07L4.65 19.35L2.93 19.23L3.19 17.53L1.55 17.03L2.18 15.43L0.69 14.58L1.67 13.16L0.40 12.00L1.67 10.84L0.69 9.42L2.18 8.57L1.55 6.97L3.19 6.47L2.93 4.77L4.65 4.65L4.77 2.93L6.47 3.19L6.97 1.55L8.57 2.18L9.42 0.69L10.84 1.67L12.00 0.40L13.16 1.67L14.58 0.69L15.43 2.18L17.03 1.55L17.53 3.19L19.23 2.93L19.35 4.65L21.07 4.77L20.81 6.47L22.45 6.97L21.82 8.57L23.31 9.42L22.33 10.84Z" fill="#C9A13A"/><circle cx="12" cy="12" r="9.4" fill="#F2BE3A"/><path d="M5 9.5A7.6 7.6 0 0 1 11 4.6" stroke="#FFE6A0" stroke-width="1.4" stroke-linecap="round" fill="none"/><circle cx="12" cy="12" r="7.4" fill="none" stroke="#D29F27" stroke-width=".9" stroke-dasharray="1.2 1"/><path d="M12 6.2L15.4 11.2H13.8L16.4 15.3H7.6L10.2 11.2H8.6Z" fill="#D29F27"/><rect x="11.1" y="15.3" width="1.8" height="2" fill="#B8861C"/></svg>`;
 const icon = (n, s = 24, w = 1.8) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
 
@@ -304,7 +305,7 @@ function viewMarkets() {
   }[ui.tab];
 
   return `<div class="screen">${header()}
-    <h1 class="big">HO HO ODDS</h1>
+    <h1 class="big">HO HO HO</h1>
     <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab ${k === ui.tab ? 'on' : ''}" role="tab" aria-selected="${k === ui.tab}" data-act="tab" data-tab="${k}">${l}</button>`).join('')}</div>
     <input class="search" id="search" type="search" placeholder="Search events" value="${esc(ui.q)}" data-bind="q" autocomplete="off">
     <div class="sortbar${ui.resorted ? ' resort' : ''}"><div class="sorts" role="group" aria-label="Sort events">${[['usual', 'Usual'], ['most', 'Popular'], ['least', 'Least popular'], ['az', 'A–Z']].map(([k, l]) => `<button class="${ui.sort === k ? 'on' : ''}" aria-pressed="${ui.sort === k}" data-act="sort" data-sort="${k}">${l}</button>`).join('')}</div><button class="shuf ${ui.sort === 'shuffle' ? 'on' : ''}" aria-pressed="${ui.sort === 'shuffle'}" data-act="sort" data-sort="shuffle" aria-label="Shuffle events" title="Shuffle">${icon('shuffle', 18, 2.2)}</button></div>
@@ -336,18 +337,18 @@ function settledLine(eid, pid) {
 // make a longer, slightly wider stocking; f is 0..1. The viewBox is centered on
 // the leg so the name tag sits right over it.
 function stockingSVG(f, side, uid) {
-  const L = Math.round(40 * f), w = Math.round(34 + 12 * f), h = Math.round(w * (51 + L) / 45);
+  const L = Math.round(36 * f), w = Math.round(42 + 12 * f), h = Math.round(w * (51 + L) / 55);
   const body = side ? '#C41E3A' : '#FFF6E6';
   const band = side ? '#FFF6E6' : '#C41E3A';
-  const P = `M7 9H28V${36 + L}Q28 ${44 + L} 35 ${46 + L}Q40 ${47.5 + L} 40 ${52.5 + L}Q40 ${59 + L} 32 ${59 + L}H17Q7 ${59 + L} 7 ${48 + L}Z`;
-  return `<svg class="sock" width="${w}" height="${h}" viewBox="-5 9 45 ${51 + L}" aria-hidden="true"><defs>
+  const P = `M4 9H31V${34 + L}Q31 ${43 + L} 39 ${45 + L}Q45 ${47 + L} 45 ${52.5 + L}Q45 ${59 + L} 36 ${59 + L}H15Q4 ${59 + L} 4 ${47 + L}Z`;
+  return `<svg class="sock" width="${w}" height="${h}" viewBox="-10 9 55 ${51 + L}" aria-hidden="true"><defs>
     <clipPath id="c${uid}"><path d="${P}"/></clipPath>
     <pattern id="z${uid}" width="6" height="5" patternUnits="userSpaceOnUse"><path d="M0 4L3 1L6 4" fill="none" stroke="${band}" stroke-width="1.3"/></pattern>
     <pattern id="d${uid}" width="5" height="5" patternUnits="userSpaceOnUse"><rect x="2" y="2" width="1.4" height="1.4" fill="${band}"/></pattern></defs>
     <path d="${P}" fill="${body}" stroke="rgba(0,0,0,.25)" stroke-width="1"/>
-    <g clip-path="url(#c${uid})"><rect x="0" y="15" width="40" height="5" fill="url(#z${uid})"/><rect x="0" y="22" width="40" height="${9 + Math.round(L * 0.4)}" fill="url(#d${uid})" opacity=".8"/>
-      <g transform="translate(17.5 ${37 + Math.round(L * 0.7)})" stroke="${band}" stroke-width="1.2" stroke-linecap="round"><path d="M0 -4V4M-4 0H4M-2.8 -2.8L2.8 2.8M2.8 -2.8L-2.8 2.8"/></g>
-      <rect x="0" y="${46 + L}" width="40" height="5" fill="url(#z${uid})"/></g></svg>`;
+    <g clip-path="url(#c${uid})"><rect x="0" y="15" width="46" height="5" fill="url(#z${uid})"/><rect x="0" y="22" width="46" height="${9 + Math.round(L * 0.4)}" fill="url(#d${uid})" opacity=".8"/>
+      <g transform="translate(17.5 ${37 + Math.round(L * 0.7)})" stroke="${band}" stroke-width="1.4" stroke-linecap="round"><path d="M0 -5V5M-5 0H5M-3.5 -3.5L3.5 3.5M3.5 -3.5L-3.5 3.5"/></g>
+      <rect x="0" y="${46 + L}" width="46" height="5" fill="url(#z${uid})"/></g></svg>`;
 }
 // No bet yet: a tiny plain red-and-white stocking, nothing else.
 const tinySock = () => `<svg class="sock" width="13" height="18" viewBox="-5 1 45 59" aria-hidden="true"><path d="M7 9H28V36Q28 44 35 46Q40 47.5 40 52.5Q40 59 32 59H17Q7 59 7 48Z" fill="#C41E3A" stroke="rgba(0,0,0,.25)" stroke-width="1.5"/><rect x="4" y="1" width="27" height="12" rx="3" fill="#FFF6E6"/></svg>`;
@@ -408,13 +409,22 @@ function viewEvent(id) {
   let betBox = '';
   if (open && room > 0) {
     const cap = Math.min(room, pl.coins);
-    const chips = [...new Set([s.min_bet, 10, 25, 50, 75, cap])].filter((v) => v >= s.min_bet && v <= cap).sort((a, b) => a - b);
-    if (amt && !chips.includes(Number(amt))) ui.amt[id] = '';
+    const STEP = 5;
+    const lo = s.min_bet, hi = lo + Math.floor(Math.max(0, cap - lo) / STEP) * STEP;
+    let v = Number(ui.amt[id]);
+    if (!(v >= lo && v <= hi && (v - lo) % STEP === 0)) v = lo;
+    ui.amt[id] = cap >= lo ? String(v) : '';
+    const fr = (x) => (hi > lo ? (x - lo) / (hi - lo) : 1);
+    const ticks = [...new Set([lo, 25, 50, 75, hi])].filter((x) => x >= lo && x <= hi && (x === lo || x === hi || Math.abs(x - lo) >= 15 && Math.abs(hi - x) >= 15));
     betBox = `<section class="card tin" style="margin-top: 12px">
       <h2 class="sec">${pos ? 'TOP UP' : 'PLACE A BET'}</h2>
-      <div class="f" id="amt-l">${side === undefined ? 'Tap Yes or No above, then pick an amount' : `How many coins on ${sideName(side)}?`}</div>
-      <div class="chips" role="group" aria-labelledby="amt-l">${chips.map((v) => `<button data-act="amt" data-id="${id}" data-v="${v}" class="${String(v) === String(ui.amt[id] ?? '') ? 'on' : ''}" aria-pressed="${String(v) === String(ui.amt[id] ?? '')}">${fmt(v)}</button>`).join('')}</div>
-      <div class="preview" id="preview">${previewText(e, side, ui.amt[id] ?? '')}</div>
+      <div class="f" id="amt-l">${side === undefined ? 'Tap Yes or No above, then slide to pick an amount' : `How many coins on ${sideName(side)}?`}</div>
+      ${cap < lo ? `<div class="note">You need at least ${fmt(lo)} free coins to bet.</div>` : `<div class="coinslide" style="--f: ${fr(v)}; --thumb: url('${coinURL()}')">
+        <div class="cs-amt"><span id="cs-v">${fmt(v)}</span>${coin(28)}</div>
+        <input type="range" class="cs" id="cs-${id}" min="${lo}" max="${hi}" step="${STEP}" value="${v}" data-bind="slide" data-id="${id}" aria-labelledby="amt-l" aria-valuetext="${v} coins" ${hi === lo ? 'disabled' : ''}>
+        <div class="cs-ticks" aria-hidden="true">${ticks.map((x) => `<span style="--t: ${fr(x)}">${fmt(x)}</span>`).join('')}</div>
+      </div>`}
+      ${cap < lo ? '' : `<div class="preview" id="preview">${previewText(e, side, ui.amt[id] ?? '')}</div>`}
       <button class="btn gold full" style="margin-top: 12px" data-act="bet" data-id="${id}" ${side === undefined || !ui.amt[id] ? 'disabled' : ''}>${pos ? 'ADD TO MY BET' : 'PLACE BET'}</button>
       <div class="note">Locked in once placed. ${e.cash_out ? 'Cash out for your full stake before it starts. After that, the value drops to 0 by the end.' : '<b style="color: var(--gold)">No cash out once it starts.</b> Before then you can sell back for what you paid.'} Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
     </section>`;
@@ -445,7 +455,7 @@ function viewEvent(id) {
 
   return `<div class="screen">
     <div class="top"><a href="#/" class="chip" style="padding: 0 12px 0 6px; text-decoration: none; color: var(--cream)" aria-label="Back to markets">${icon('back', 20, 2.4)} Markets</a>
-      <span class="chip" style="border-color: transparent"><span class="av">${esc(pl.name[0])}</span>${fmt(pl.coins)} free</span></div>
+      <span class="chip" style="border-color: transparent"><span class="av">${esc(pl.name[0])}</span>${fmt(pl.coins)} ${coin(15)}</span></div>
     <div class="when ${st.cls}" style="margin-top: 14px; font: 400 24px/1 var(--display); color: var(--gold)" data-status="${id}">${esc(st.text)}</div>
     <h1 class="q">${esc(e.title)}</h1>
     ${e.status === 'resolved' || e.status === 'cancelled' ? `<div class="card tin" style="text-align: center; font: 400 34px/1.1 var(--display)">${e.status === 'cancelled' ? 'INVALIDATED · ALL BETS REFUNDED' : `IT WAS ${e.outcome ? 'YES' : 'NO'}`}</div>` : `<div class="oddsrow">${sideBtn(true)}${sideBtn(false)}</div>
@@ -679,7 +689,7 @@ function viewCoins() {
     <div class="gift" aria-label="${fmt(total)} coins">
       <div class="box"></div><div class="rib"></div><div class="lid"></div><div class="rib lidrib"></div>
       <svg class="bow" width="100" height="44" viewBox="0 0 100 44" aria-hidden="true"><path d="M50 40C30 6 6 6 8 22C10 36 36 38 50 40Z" fill="#F6C344" stroke="#C9A13A" stroke-width="2"/><path d="M50 40C70 6 94 6 92 22C90 36 64 38 50 40Z" fill="#F6C344" stroke="#C9A13A" stroke-width="2"/><circle cx="50" cy="38" r="7" fill="#E0AE2E"/></svg>
-      <div class="tag"><div class="n">${fmt(total)}</div><div class="t">COINS · ${mineRk.tied ? 'T-' : ''}${ordinal(mineRk.place).toUpperCase()}${prize ? ' · ' + money(prize) + ' NOW' : ''}</div></div>
+      <div class="tag"><div class="n">${fmt(total)}</div><div class="t">COINS · ${mineRk.tied ? 'TIE ' : ''}${ordinal(mineRk.place).toUpperCase()}${prize ? ' · ' + money(prize) + ' NOW' : ''}</div></div>
     </div>
     <div class="gift-stats">
       <div><div class="k">Free to bet</div><div class="v">${fmt(p.coins)}${coin(18)}</div></div>
@@ -697,8 +707,8 @@ function viewLeaders() {
   return `<div class="screen">${header()}
     <h1 class="big">LEADERS</h1>
     <div class="sub">${Number(s.pot_usd) ? `${money(Number(s.pot_usd))} pot · ${split.length === 1 ? 'winner takes all' : `top ${split.length} split it ${split.join(' / ')}`}` : 'Prize pot not set yet'} · ranked by coins, open bets count at their stake${rk.some((r) => r.tied) ? ' · ties split their places’ prizes' : ''}</div>
-    <section class="card tin" style="margin-top: 14px; padding: 6px 12px">
-      ${rk.map((r, i) => `<div class="lead ${r.id === meId() ? 'me' : ''}" style="${i === 0 ? 'border-top: 0' : ''}"><span class="rk">${r.tied ? `<small>T</small>${r.place}` : r.place}</span><span class="nm">${esc(r.name)}${r.id === meId() ? ' <span style="font-size: 12px; font-weight: 500; color: var(--mint)">you</span>' : ''}</span><span class="c">${fmt(r.total)} ${coin(16)}</span><span class="pay">${r.prize ? money(r.prize) : ''}</span></div>`).join('')}
+    <section class="card tin ${rk.some((r) => r.tied) ? 'ties' : ''}" style="margin-top: 14px; padding: 6px 12px">
+      ${rk.map((r, i) => `<div class="lead ${r.id === meId() ? 'me' : ''}" style="${i === 0 ? 'border-top: 0' : ''}"><span class="rk">${r.tied ? `<small>TIE</small> ${r.place}` : r.place}</span><span class="nm">${esc(r.name)}${r.id === meId() ? ' <span style="font-size: 12px; font-weight: 500; color: var(--mint)">you</span>' : ''}</span><span class="c">${fmt(r.total)} ${coin(16)}</span><span class="pay">${r.prize ? money(r.prize) : ''}</span></div>`).join('')}
     </section>
   </div>${nav('leaders')}`;
 }
@@ -872,6 +882,22 @@ app.addEventListener('input', (ev) => {
   if (b === 'tq') { ui.tbl.q = el.value; render(); return; }
   const id = Number(el.dataset.id);
   if (b === 'q') { ui.q = el.value; render(); return; }
+  if (b === 'slide') {
+    const v = el.value;
+    if (ui.amt[id] === v) return;
+    ui.amt[id] = v;
+    const box = el.closest('.coinslide');
+    const lo = Number(el.min), hi = Number(el.max);
+    box.style.setProperty('--f', hi > lo ? (v - lo) / (hi - lo) : 1);
+    el.setAttribute('aria-valuetext', `${v} coins`);
+    const n = document.getElementById('cs-v');
+    n.textContent = fmt(Number(v));
+    if (!reduceMotion()) n.animate([{ transform: 'scale(1.18)' }, { transform: 'scale(1)' }], { duration: 160, easing: 'cubic-bezier(.16,1,.3,1)' });
+    const e = S.events.find((x) => x.id === id);
+    const p = document.getElementById('preview');
+    if (p && e) p.innerHTML = previewText(e, ui.side[id], v);
+    return;
+  }
   if (b === 'amt') {
     ui.amt[id] = el.value;
     const e = S.events.find((x) => x.id === id);
