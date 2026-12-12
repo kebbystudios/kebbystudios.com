@@ -167,7 +167,15 @@ const Confetti = (() => {
 const afterRender = [];
 const onRender = (f) => afterRender.push(f);
 const baseRender = render;
+// While a bet or cash out is animating, redraws of the same screen (live updates) wait until it ends.
+let held = null;
+function holdRenders() {
+  held = { hash: location.hash, pending: false };
+  const mine = held;
+  return () => { if (held !== mine) return; held = null; if (mine.pending) render(); };
+}
 render = function () {
+  if (held && held.hash === location.hash) { held.pending = true; return; }
   const prevHash = render._route;
   const before = new Map();
   $$('[data-eid], .fi[data-k], .lead[data-pid]').forEach((el) => before.set(el.dataset.eid || el.dataset.k || el.dataset.pid, el.getBoundingClientRect()));
@@ -222,14 +230,12 @@ wrapAct(async (a, d, go) => {
     if (r.name !== 'markets' || $('.screen.welcome') || !me()) return;
     if (!arrived && ui.tab === lastTab) return;
     lastTab = ui.tab;
-    // Every card swings in at once. No fade, so cards never look grayed out over the red, and taps work throughout.
+    // The cards stay in place; only their ornaments swing on their hooks and come to rest.
     $$('.list > .card').forEach((c) => {
-      c.style.transformOrigin = '50% 0';
-      A(c, [{ transform: 'translateY(-26px) rotate(-2.5deg)' }, { transform: 'translateY(0) rotate(1.4deg)', offset: 0.5 }, { transform: 'rotate(-.6deg)', offset: 0.78 }, { transform: 'none' }], { duration: 780, easing: 'ease-out' });
       $$('.orn', c).forEach((o, j) => {
         o.style.transformOrigin = '50% -8px';
         const amp = 15 - j * 2.5, steps = [0, 1, -0.78, 0.55, -0.34, 0.17, -0.06, 0];
-        A(o, steps.map((k) => ({ transform: `rotate(${k * amp}deg)`, easing: 'ease-in-out' })), { duration: 1560 - j * 80, delay: 220 + j * 80, easing: 'linear', fill: 'none' });
+        A(o, steps.map((k) => ({ transform: `rotate(${k * amp}deg)`, easing: 'ease-in-out' })), { duration: 1560 - j * 80, delay: 60 + j * 80, easing: 'linear', fill: 'none' });
       });
     });
   });
@@ -323,35 +329,59 @@ wrapAct(async (a, d, go) => {
     return go();
   });
   celebrate = async function (pid, oldH, oldMH) {
-    const stk = $(`.stk[data-stk="${pid}"]`), svg = stk && $('.sock', stk);
+    const release = holdRenders(); // live updates wait, so the stocking stays put while coins fly into it
+    try { await placeBet(pid, oldH, oldMH); } finally { release(); }
+  };
+  async function placeBet(pid, oldH, oldMH) {
+    // Everything is looked up fresh when used, in case the page was redrawn in between.
+    const stkOf = () => $(`.stk[data-stk="${pid}"]`);
+    const sockOf = () => { const k = stkOf(); return k && $('.sock', k); };
+    const stk = stkOf(), svg = sockOf();
     if (!svg) return;
     const side = ui.side[route().id];
     const m = stk.closest('.mantel');
+    const lab = $('.lab', stk), cuff = $('.cuff', stk), labT = textNode(lab);
+    const total = labT ? numOf({ textContent: labT.nodeValue }) : stake, before = Math.max(0, total - stake);
     const newH = svg.getBoundingClientRect().height, grow = oldH && Math.abs(oldH - newH) > 1 ? oldH / newH : 0;
-    if (grow && !RM) svg.style.transform = `scale(${grow})`;
-    const lab = $('.lab', stk), cuff = $('.cuff', stk);
-    if (!RM) [lab, cuff].forEach((x) => x && (x.style.opacity = 0));
+    if (RM) return;
+    if (grow) svg.style.transform = `scale(${grow})`;
+    // The tally under the stocking starts at what was in it before; a new stocking's name tag pops in after.
+    if (labT) labT.nodeValue = fmt(before);
+    if (!before && cuff) cuff.style.opacity = 0;
     const box = m.getBoundingClientRect();
-    if (box.top < 60 || box.bottom > innerHeight - 90) { m.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); await (RM ? sleep(40) : scrolled()); }
+    if (box.top < 60 || box.bottom > innerHeight - 90) { m.scrollIntoView({ block: 'center', behavior: 'smooth' }); await scrolled(); }
     const newMH = m.getBoundingClientRect().height;
-    const target = () => { if (!svg.isConnected) return null; const r = svg.getBoundingClientRect(); return [r.left + r.width * (16.5 / 48.5), r.top + 6]; };
-    const bal = me().coins, w = wallet(bal + stake);
+    const mouth = () => { const s2 = sockOf(); if (!s2) return null; const r = s2.getBoundingClientRect(); return [r.left + r.width * (16.5 / 48.5), r.top + 6]; };
+    const bal = me().coins, w = wallet(bal + stake), wT = textNode($('span', w));
     A(w, [{ transform: 'translate(-50%, -70px)' }, { transform: 'translate(-50%, 0)' }], { duration: 420, fill: 'both' });
     await sleep(380);
-    const wcoin = $('.coin', w), N = 6;
-    for (let i = 0; i < N; i++) flyCoin(wcoin, target, { delay: i * 90, dur: 640, lift: 30, spin: 360 });
-    count(textNode($('span', w)), bal + stake, bal, N * 90 + 500);
-    await sleep(560);
-    // The stocking grows into its new size, its tags pop back, and it swings.
-    if (oldMH && Math.abs(oldMH - newMH) > 1 && !RM) m.animate([{ height: `${oldMH}px` }, { height: `${newMH}px` }], { duration: 650, easing: OUT, fill: 'backwards' });
-    if (grow && !RM) { const g = svg.animate([{ transform: `scale(${grow})` }, { transform: 'scale(1)' }], { duration: 650, easing: OUT, fill: 'forwards' }); g.onfinish = () => { svg.style.transform = ''; g.cancel(); }; }
-    [cuff, lab].forEach((x, i) => { if (!x) return; x.style.opacity = ''; A(x, [{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'none' }], { duration: 380, delay: 120 + i * 120, easing: BACK }); });
-    A(stk, [{ transform: 'rotate(0)' }, { transform: 'rotate(-7deg)' }, { transform: 'rotate(5deg)' }, { transform: 'rotate(-2deg)' }, { transform: 'none' }], { duration: 700, delay: 200, easing: 'ease-out' });
+    // Coins leave your wallet one at a time; each one that lands adds to the stocking's tally.
+    const wcoin = $('.coin', w), N = Math.max(1, Math.min(8, stake));
+    const flights = [];
+    for (let i = 0; i < N; i++) {
+      const share = (k) => Math.round((stake * k) / N);
+      window.setTimeout(() => { if (wT) wT.nodeValue = fmt(bal + stake - share(i + 1)); }, i * 110);
+      flights.push(flyCoin(wcoin, mouth, { delay: i * 110, dur: 620, lift: 40, spin: 360, end: 0.55 }).then(() => {
+        const k2 = stkOf(), l2 = k2 && $('.lab', k2), t2 = textNode(l2);
+        if (t2) t2.nodeValue = fmt(before + share(i + 1));
+        if (l2) l2.animate([{ transform: 'scale(1.35)' }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
+        const s2 = sockOf();
+        if (s2) s2.animate([{ translate: '0 0' }, { translate: '0 3px' }, { translate: '0 0' }], { duration: 180, easing: 'ease-out' });
+      }));
+    }
+    await Promise.all(flights);
+    // Full: the stocking grows into its new size and swings, and the shelf total catches up.
+    const k3 = stkOf() || stk, s3 = sockOf() || svg;
+    if (oldMH && Math.abs(oldMH - newMH) > 1) m.animate([{ height: `${oldMH}px` }, { height: `${newMH}px` }], { duration: 650, easing: OUT, fill: 'backwards' });
+    if (grow) { const g = s3.animate([{ transform: `scale(${grow})` }, { transform: 'scale(1)' }], { duration: 650, easing: OUT, fill: 'forwards' }); g.onfinish = () => { s3.style.transform = ''; g.cancel(); }; }
+    const c3 = $('.cuff', k3);
+    if (c3 && c3.style.opacity === '0') { c3.style.opacity = ''; A(c3, [{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'none' }], { duration: 380, delay: 120, easing: BACK }); }
+    A(k3, [{ transform: 'rotate(0)' }, { transform: 'rotate(-7deg)' }, { transform: 'rotate(5deg)' }, { transform: 'rotate(-2deg)' }, { transform: 'none' }], { duration: 700, delay: 100, easing: 'ease-out' });
     const span = $(side ? '.mantel .shelf .y' : '.mantel .shelf .n'), t = textNode(span);
     if (t) { const to = numOf({ textContent: t.nodeValue }); count(t, Math.max(0, to - stake), to, 700, (n) => (side ? `YES ${fmt(n)}` : `${fmt(n)} NO`)); }
-    await sleep(1300);
+    await sleep(1000);
     walletAway(w);
-  };
+  }
 }
 
 /* Confirming a bet: a raffle ticket opens in the middle of the screen; confirm and the stub tears off. */
@@ -439,6 +469,10 @@ onRender(({ arrived, route: r }) => {
     const res = await baseRpc(fn, args, okMsg);
     const m = $('.mantel'), mine = m && $(`.stk[data-stk="${meId()}"]`, m), o = oldRel.get(meId());
     if (!res || !stkHTML || !mine || !o) { holdBalance = false; return res; }
+    const release = holdRenders(); // live updates wait, so the stockings stay put
+    try { return await emptyInto(res, m, mine, o, stkHTML, oldRel, bal0); } finally { release(); }
+  };
+  async function emptyInto(res, m, mine, o, stkHTML, oldRel, bal0) {
     // 1. Hold every stocking where it was, with yours still full.
     const mr = m.getBoundingClientRect(), stks = $$('.stk', m);
     stks.forEach((x) => { const p = oldRel.get(x.dataset.stk); if (!p) return; const r = x.getBoundingClientRect(); x.style.transform = `translateX(${p.left - (r.left - mr.left)}px)`; });
@@ -479,7 +513,7 @@ onRender(({ arrived, route: r }) => {
     await sleep(1100);
     walletAway(w);
     return res;
-  };
+  }
 }
 
 /* Opening a settled event: the result stamps down, winners hop and losers fade, and results count up. */
