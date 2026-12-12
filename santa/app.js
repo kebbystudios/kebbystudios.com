@@ -1294,12 +1294,7 @@ function onRoute() {
   if (scr && dir !== 'fade') scr.animate([{ transform: `translateX(${dir === 'fwd' ? 48 : -48}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 300, easing: 'cubic-bezier(.16,1,.3,1)' });
 }
 
-// Swipe left/right to move between tabs; swipe right on an event page to go back.
-function tabHashes() {
-  const t = ['#/', '#/coins', '#/leaders'];
-  if (isAdmin()) t.push('#/table', '#/admin');
-  return t;
-}
+// Swipe right on an event page to go back. (Tabs don't swipe: use the tab bar.)
 let touch = null;
 document.addEventListener('touchstart', (ev) => {
   const t = ev.touches[0];
@@ -1312,12 +1307,7 @@ document.addEventListener('touchend', (ev) => {
   const dx = t.clientX - touch.x, dy = t.clientY - touch.y, dt = Date.now() - touch.at;
   touch = null;
   if (dt > 700 || Math.abs(dx) < 70 || Math.abs(dx) < 2 * Math.abs(dy)) return;
-  const r = route();
-  if (r.name === 'e') { if (dx > 0) go(ui.backTo || '#/'); return; }
-  const tabs = tabHashes();
-  const cur = tabs.indexOf(r.name === 'markets' ? '#/' : `#/${r.name}`);
-  const next = tabs[cur + (dx < 0 ? 1 : -1)];
-  if (cur >= 0 && next) go(next);
+  if (route().name === 'e' && dx > 0) go(ui.backTo || '#/');
 }, { passive: true });
 
 // Bet placed: the mantel comes into view, coins drop into your stocking, and
@@ -1374,8 +1364,90 @@ async function celebrate(pid, oldH, oldMH) {
   lab.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.18)' }, { transform: 'scale(1)' }], { duration: 380, delay: after + (N - 1) * GAP, easing: 'cubic-bezier(.16,1,.3,1)' });
 }
 
+/* ------------------------------------------------------------ updates */
+// A home-screen web app has no reload button, and iOS keeps serving the old
+// index.html (and with it the old app.js) from its cache. So: check for a newer
+// build on launch and whenever the app comes back into view, and let players
+// pull down at the top of any page to reload fresh.
+const APP_V = +(((document.currentScript && document.currentScript.src) || '').match(/[?&]v=(\d+)/) || [])[1] || 0;
+function freshReload() {
+  // A new query string makes the browser fetch index.html again instead of using
+  // its cached copy; that page names the newest app.js and style.css.
+  const u = new URL(location.href);
+  u.searchParams.set('r', Date.now().toString(36));
+  location.replace(u.toString());
+}
+let lastCheck = 0;
+async function checkForUpdate() {
+  if (!APP_V || Date.now() - lastCheck < 30000) return;
+  lastCheck = Date.now();
+  try {
+    const res = await fetch(`${location.pathname}?check=${Date.now()}`, { cache: 'no-store' });
+    const v = +((await res.text()).match(/app\.js\?v=(\d+)/) || [])[1] || 0;
+    // Remember the version we jumped to, so a slow CDN can't cause a reload loop.
+    if (v > APP_V && sessionStorage.getItem('santa_tried_v') !== String(v) && !ui.modal) {
+      sessionStorage.setItem('santa_tried_v', String(v));
+      freshReload();
+    }
+  } catch (e) { /* offline: try again next time */ }
+}
+
+// Pull to refresh: drag down from the very top of a page and let go.
+const ptr = document.createElement('div');
+ptr.className = 'ptr';
+ptr.setAttribute('aria-hidden', 'true');
+ptr.innerHTML = `<span class="ptr-coin">${coin(26)}</span><span class="ptr-t">Pull to refresh</span>`;
+document.body.appendChild(ptr);
+const PULL = 70;
+let pull = null;
+document.addEventListener('touchstart', (ev) => {
+  const t = ev.touches[0];
+  pull = (scrollY <= 0 && ev.touches.length === 1 && !ui.modal && !ev.target.closest('input, select, textarea, .coinslide'))
+    ? { x: t.clientX, y: t.clientY, d: 0, on: false } : null;
+}, { passive: true });
+document.addEventListener('touchmove', (ev) => {
+  if (!pull) return;
+  const t = ev.touches[0], dx = t.clientX - pull.x, dy = t.clientY - pull.y;
+  if (!pull.on) {
+    if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) { pull = null; return; } // a sideways swipe
+    if (dy < 10 || scrollY > 0) return;
+    pull.on = true;
+    ptr.classList.add('on');
+  }
+  pull.d = Math.max(0, Math.min((dy - 10) * 0.55, PULL + 30));
+  ptr.style.transform = `translate(-50%, ${pull.d - 64}px)`;
+  ptr.querySelector('.ptr-coin').style.transform = `rotate(${pull.d * 5}deg)`;
+  const ready = pull.d >= PULL;
+  if (ready !== ptr.classList.contains('ready')) {
+    ptr.classList.toggle('ready', ready);
+    ptr.querySelector('.ptr-t').textContent = ready ? 'Let go to refresh' : 'Pull to refresh';
+  }
+}, { passive: true });
+document.addEventListener('touchend', () => {
+  if (!pull) return;
+  const go = pull.on && pull.d >= PULL;
+  pull = null;
+  if (go) {
+    ptr.classList.add('busy');
+    ptr.querySelector('.ptr-t').textContent = 'Refreshing…';
+    ptr.style.transform = `translate(-50%, ${PULL - 64}px)`;
+    freshReload();
+    return;
+  }
+  ptr.classList.remove('on', 'ready');
+  ptr.style.transform = '';
+}, { passive: true });
+
 /* ------------------------------------------------------------ boot */
 async function boot() {
+  // Tidy the address after a fresh reload, and say so.
+  const u = new URL(location.href);
+  if (u.searchParams.has('r')) {
+    u.searchParams.delete('r');
+    history.replaceState(null, '', u.toString());
+    setTimeout(() => toast('Refreshed. You have the latest version.'), 400);
+  }
+  checkForUpdate();
   try {
     await Promise.all([load(), syncClock()]);
     const { data } = await sb.rpc('admin_pin_is_set');
@@ -1393,6 +1465,6 @@ async function boot() {
   setInterval(tick, 1000);
   setInterval(scheduleReload, 30000);
   setInterval(syncClock, 300000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncClock(); scheduleReload(); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncClock(); scheduleReload(); checkForUpdate(); } });
 }
 boot();
