@@ -18,7 +18,14 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const fmt = (n) => Math.round(n).toLocaleString('en-US');
 const money = (n) => '$' + (Math.round(n * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
 const trim0 = (x) => String(Number(Number(x).toFixed(2)));
-const odds = (x) => trim0(x) + '×';
+// Payout for display, rounded down: 1–2× keeps 2 decimals (1.25×), 2–10× keeps
+// 1 (3.3×), 10× and up none (12×). The math always uses the exact value.
+const odds = (x) => {
+  const v = Number(x);
+  const d = v >= 10 ? 0 : v >= 2 ? 1 : 2;
+  const f = 10 ** d;
+  return trim0(Math.floor(v * f + 1e-6) / f) + '×';
+};
 const pct = (x) => trim0(x) + '%';
 const now = () => Date.now() + S.offset;
 const oddsFor = (p) => Math.floor(10000 / p) / 100; // same rounding as the database
@@ -72,16 +79,25 @@ function canCashOut(e, t = now()) {
   return e.cash_out || ph === 'upcoming' || ph === 'unscheduled';
 }
 const inBets = (pid) => S.bets.filter((b) => b.player_id === pid && b.state === 'active').reduce((a, b) => a + b.stake, 0);
+// Players sorted by total coins. Equal totals share a place (1, 1, 3, ...) and
+// split the prizes for the places they cover evenly.
 function ranking() {
-  return S.players
-    .map((p) => ({ ...p, total: p.coins + inBets(p.id) }))
-    .sort((a, b) => b.total - a.total || a.sort - b.sort);
-}
-function prizeFor(rank) {
   const split = (S.settings && S.settings.payout_split) || [];
   const pot = Number((S.settings && S.settings.pot_usd) || 0);
-  return rank < split.length ? (pot * split[rank]) / 100 : 0;
+  const rows = S.players
+    .map((p) => ({ ...p, total: p.coins + inBets(p.id) }))
+    .sort((a, b) => b.total - a.total || a.sort - b.sort);
+  for (let i = 0; i < rows.length; ) {
+    let j = i;
+    while (j + 1 < rows.length && rows[j + 1].total === rows[i].total) j++;
+    let share = 0;
+    for (let k = i; k <= j; k++) share += k < split.length ? (pot * split[k]) / 100 : 0;
+    for (let k = i; k <= j; k++) Object.assign(rows[k], { place: i + 1, tied: j > i, prize: share / (j - i + 1) });
+    i = j + 1;
+  }
+  return rows;
 }
+const ordinal = (n) => n + (['th', 'st', 'nd', 'rd'][(n % 100 > 10 && n % 100 < 14) || n % 10 > 3 ? 0 : n % 10]);
 function fmtLeft(ms) {
   if (ms <= 0) return '0m';
   const m = Math.floor(ms / 60000);
@@ -127,6 +143,8 @@ const ICON = {
   table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
 };
+// The coin: gold disc, darker rim, embossed star. Used wherever coins show.
+const coin = (s = 16) => `<svg class="coin" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#C9A13A"/><circle cx="12" cy="12" r="9" fill="#F6C344"/><circle cx="12" cy="12" r="7.2" fill="none" stroke="#C9A13A" stroke-width="1"/><path d="M12 6.6l1.55 3.3 3.6.42-2.66 2.47.7 3.56L12 14.6l-3.19 1.75.7-3.56-2.66-2.47 3.6-.42z" fill="#E0AE2E" stroke="#B88A1F" stroke-width=".6" stroke-linejoin="round"/></svg>`;
 const icon = (n, s = 24, w = 1.8) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
 
 function toast(msg, err = false) {
@@ -192,7 +210,7 @@ function route() {
 function header() {
   const p = me();
   return `<div class="top"><div class="brand">SANTA MARKET</div>
-    <button class="chip" data-act="switch" aria-label="Switch player"><span class="av">${esc(p.name[0])}</span>${esc(p.name)} · ${fmt(p.coins)}</button></div>`;
+    <button class="chip" data-act="switch" aria-label="Switch player"><span class="av">${esc(p.name[0])}</span>${esc(p.name)} · ${fmt(p.coins)} ${coin(15)}</button></div>`;
 }
 
 function nav(active) {
@@ -304,22 +322,22 @@ function mantel(e) {
   rows.sort((a, b) => (b.pos ? b.pos.stake : 0) - (a.pos ? a.pos.stake : 0) || a.p.sort - b.p.sort);
   const stockings = rows.map(({ p, pos }) => {
     const h = pos ? Math.round(40 + 60 * Math.sqrt(Math.min(1, pos.stake / maxBet))) : 18;
-    const lab = pos ? `<span style="color: ${pos.side ? '#FFB0BC' : '#FFF6E6'}">${pos.side ? 'YES' : 'NO'} ${fmt(pos.stake)}</span>` : '<span style="color: #BFE0CB">no bet</span>';
-    return `<div class="stk ${p.id === meId() ? 'me' : ''}"><div class="hook"></div>${stockingSVG(h, pos && pos.side, !pos)}<div class="lab"><b>${esc(p.name)}</b>${lab}</div></div>`;
+    const lab = pos ? `<span style="color: ${pos.side ? '#FFB0BC' : '#FFF6E6'}">${pos.side ? 'YES' : 'NO'} ${fmt(pos.stake)}</span>` : `<span class="zero">0 ${coin(13)}</span>`;
+    return `<div class="stk ${p.id === meId() ? 'me' : ''}" data-stk="${p.id}"><div class="hook"></div>${stockingSVG(h, pos && pos.side, !pos)}<div class="lab"><b>${esc(p.name)}</b>${lab}</div></div>`;
   }).join('');
   const yes = rows.filter((r) => r.pos && r.pos.side);
   const no = rows.filter((r) => r.pos && !r.pos.side);
   const sum = (rs) => rs.reduce((a, r) => a + r.pos.stake, 0);
   const none = rows.filter((r) => !r.pos).map((r) => r.p.name);
   return `<section class="tin mantel-wrap" aria-label="Who bet what">
-    <div class="row" style="align-items: baseline"><h2 class="sec">THE MANTEL</h2><span class="muted" style="font-size: 12px; text-align: right">biggest bet on the left</span></div>
+    <h2 class="sec">THE MANTEL</h2>
     <div class="mantel">
-      <div class="firebox"><svg width="120" height="70" viewBox="0 0 120 70" aria-hidden="true">
-        <path d="M60 4C70 22 84 28 80 48C78 60 68 66 60 66C50 66 40 60 40 48C40 36 52 30 60 4Z" fill="#FF8A1F"/>
-        <path d="M60 24C66 36 72 40 70 52C69 59 64 62 60 62C55 62 50 59 50 52C50 44 56 40 60 24Z" fill="#FFD23F"/>
-        <path d="M34 30C40 40 46 44 44 54C43 60 38 63 34 63C29 63 26 59 26 54C26 46 31 42 34 30Z" fill="#FF6A1A"/>
-        <path d="M88 26C94 38 98 42 96 53C95 59 91 63 87 63C82 63 78 59 78 53C78 45 84 40 88 26Z" fill="#FF6A1A"/>
-        <rect x="18" y="60" width="84" height="9" rx="4" fill="#5A2E17"/></svg></div>
+      <div class="firebox"><div class="glow"></div><svg width="120" height="70" viewBox="0 0 120 70" aria-hidden="true">
+        <path class="fl f3" d="M34 30C40 40 46 44 44 54C43 60 38 63 34 63C29 63 26 59 26 54C26 46 31 42 34 30Z" fill="#FF6A1A"/>
+        <path class="fl f4" d="M88 26C94 38 98 42 96 53C95 59 91 63 87 63C82 63 78 59 78 53C78 45 84 40 88 26Z" fill="#FF6A1A"/>
+        <path class="fl f1" d="M60 4C70 22 84 28 80 48C78 60 68 66 60 66C50 66 40 60 40 48C40 36 52 30 60 4Z" fill="#FF8A1F"/>
+        <path class="fl f2" d="M60 24C66 36 72 40 70 52C69 59 64 62 60 62C55 62 50 59 50 52C50 44 56 40 60 24Z" fill="#FFD23F"/>
+        <rect x="18" y="60" width="84" height="9" rx="4" fill="#5A2E17"/><rect x="30" y="56" width="60" height="7" rx="3.5" fill="#6E3A1E"/></svg></div>
       <div class="hearth"></div>
       <div class="shelf"></div>
       <div class="stockings">${stockings}</div>
@@ -351,12 +369,13 @@ function viewEvent(id) {
 
   let betBox = '';
   if (open && room > 0) {
-    const chips = [s.min_bet, 50, 100, 250].filter((v, i, a) => v >= s.min_bet && v < room && a.indexOf(v) === i);
+    const cap = Math.min(room, pl.coins);
+    const chips = [10, 25, 50, 75].filter((v) => v > s.min_bet && v < cap);
     betBox = `<section class="card tin" style="margin-top: 12px">
       <h2 class="sec">${pos ? 'TOP UP' : 'PLACE A BET'}</h2>
       <label class="f" for="amt">${side === undefined ? 'Tap Yes or No above, then pick an amount' : `Coins on ${sideName(side)} (${fmt(s.min_bet)} to ${fmt(Math.min(room, pl.coins))})`}</label>
       <input class="in" id="amt" type="number" inputmode="numeric" min="1" step="1" placeholder="How many coins?" value="${esc(amt)}" data-bind="amt" data-id="${id}">
-      <div class="chips">${chips.map((v) => `<button data-act="amt" data-id="${id}" data-v="${v}">${fmt(v)}</button>`).join('')}<button data-act="amt" data-id="${id}" data-v="${Math.min(room, pl.coins)}">Max ${fmt(Math.min(room, pl.coins))}</button></div>
+      <div class="chips">${s.min_bet < cap ? `<button data-act="amt" data-id="${id}" data-v="${s.min_bet}"><small>MIN</small> ${fmt(s.min_bet)}</button>` : ''}${chips.map((v) => `<button data-act="amt" data-id="${id}" data-v="${v}">${fmt(v)}</button>`).join('')}<button data-act="amt" data-id="${id}" data-v="${cap}"><small>MAX</small> ${fmt(cap)}</button></div>
       <div class="preview" id="preview">${previewText(e, side, amt)}</div>
       <button class="btn gold full" style="margin-top: 12px" data-act="bet" data-id="${id}" ${side === undefined ? 'disabled' : ''}>${pos ? 'ADD TO MY BET' : 'PLACE BET'}</button>
       <div class="note">Locked in once placed. ${e.cash_out ? 'Cash out for your full stake before it starts. After that, the value drops to 0 by the end.' : '<b style="color: var(--gold)">No cash out once it starts.</b> Before then you can sell back for what you paid.'} Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
@@ -539,7 +558,7 @@ function tblSaveBar() {
 }
 
 function viewTable() {
-  if (!isAdmin()) { location.hash = '#/'; return ''; }
+  if (!isAdmin()) { setTimeout(() => go('#/'), 0); return ''; }
   if (!S.pinSet || !pin()) return viewAdmin().replace(nav('admin'), nav('table'));
   const T = ui.tbl;
   const list = tblList();
@@ -590,7 +609,8 @@ function viewCoins() {
   const p = me();
   const rk = ranking();
   const idx = rk.findIndex((r) => r.id === p.id);
-  const prize = prizeFor(idx);
+  const mineRk = rk[idx];
+  const prize = mineRk.prize;
   const open = inBets(p.id);
   const mine = S.bets.filter((b) => b.player_id === p.id).sort((a, b) => new Date(b.settled_at || b.placed_at) - new Date(a.settled_at || a.placed_at));
   const rows = mine.map((b) => {
@@ -601,8 +621,16 @@ function viewCoins() {
     return `<a class="hist" href="#/e/${b.event_id}"><div><div class="d">${when} · ${label} · ${fmt(b.stake)} on ${sideName(b.side)} at ${odds(b.odds)}</div><div class="tt">${esc(e.title)}</div></div>
       <span class="amt" style="color: ${d === null ? 'var(--cream)' : d > 0 ? 'var(--gold)' : d < 0 ? '#FFB0BC' : 'var(--mint)'}">${d === null ? fmt(b.stake) : (d > 0 ? '+' : d < 0 ? '−' : '±') + fmt(Math.abs(d))}</span></a>`;
   });
-  const above = idx > 0 ? rk[idx - 1] : null;
-  const below = rk[idx + 1];
+  const total = p.coins + open;
+  const tiedWith = rk.filter((r) => r.id !== p.id && r.total === total);
+  const above = [...rk].reverse().find((r) => r.total > total);
+  const below = rk.find((r) => r.total < total);
+  const names = (rs) => rs.length > 2 ? `${rs.slice(0, -1).map((r) => esc(r.name)).join(', ')}, and ${esc(rs[rs.length - 1].name)}` : rs.map((r) => esc(r.name)).join(' and ');
+  let standing;
+  if (tiedWith.length === rk.length - 1) standing = `Everyone’s tied at ${fmt(total)}`;
+  else if (tiedWith.length) standing = `Tied for ${ordinal(mineRk.place)} with ${names(tiedWith)}${above ? ` · ${fmt(above.total - total)} behind ${esc(above.name)}` : ''}`;
+  else if (!above) standing = `You’re in the lead${below ? `, ${fmt(total - below.total)} ahead of ${esc(below.name)}` : ''}`;
+  else standing = `${fmt(above.total - total)} behind ${esc(above.name)}${below ? ` · ${fmt(total - below.total)} ahead of ${esc(below.name)}` : ''}`;
   return `<div class="screen">${header()}
     <h1 class="big">MY COINS</h1>
     <div class="bauble-row">
@@ -610,10 +638,10 @@ function viewCoins() {
       <div style="display: flex; flex-direction: column; gap: 8px">
         <div class="stat"><div style="color: var(--pink); font-weight: 600">Free to bet</div><div class="v">${fmt(p.coins)}</div></div>
         <div class="stat"><div style="color: var(--pink); font-weight: 600">Hanging in bets</div><div class="v">${fmt(open)}</div></div>
-        <div class="chip" style="align-self: flex-start; height: auto; padding: 4px 12px; background: var(--green); font: 400 20px/1.2 var(--display)">${['1ST', '2ND', '3RD', '4TH', '5TH', '6TH'][idx]}${prize ? ' · ' + money(prize) + ' NOW' : ''}</div>
+        <div class="chip" style="align-self: flex-start; height: auto; padding: 4px 12px; background: var(--green); font: 400 20px/1.2 var(--display)">${mineRk.tied ? 'T-' : ''}${ordinal(mineRk.place).toUpperCase()}${prize ? ' · ' + money(prize) + ' NOW' : ''}</div>
       </div>
     </div>
-    <div class="sub" style="margin-top: 12px">${above ? `${fmt(above.total - (p.coins + open))} behind ${esc(above.name)}` : 'You’re in the lead!'}${below ? ` · ${fmt(p.coins + open - below.total)} ahead of ${esc(below.name)}` : ''}. Started with ${fmt(S.settings.starting_coins)}.</div>
+    <div class="sub" style="margin-top: 12px">${standing}. Started with ${fmt(S.settings.starting_coins)}.</div>
     <section class="card tin" style="margin-top: 14px; padding: 10px 14px 4px"><h2 class="sec">HISTORY</h2>${rows.join('') || '<div class="empty" style="padding: 14px 0">No bets yet.</div>'}</section>
   </div>${nav('coins')}`;
 }
@@ -624,15 +652,15 @@ function viewLeaders() {
   const split = s.payout_split || [];
   return `<div class="screen">${header()}
     <h1 class="big">LEADERS</h1>
-    <div class="sub">${Number(s.pot_usd) ? `${money(Number(s.pot_usd))} pot · ${split.length === 1 ? 'winner takes all' : `top ${split.length} split it ${split.join(' / ')}`}` : 'Prize pot not set yet'} · ranked by coins, open bets count at their stake</div>
+    <div class="sub">${Number(s.pot_usd) ? `${money(Number(s.pot_usd))} pot · ${split.length === 1 ? 'winner takes all' : `top ${split.length} split it ${split.join(' / ')}`}` : 'Prize pot not set yet'} · ranked by coins, open bets count at their stake${rk.some((r) => r.tied) ? ' · ties split their places’ prizes' : ''}</div>
     <section class="card tin" style="margin-top: 14px; padding: 6px 12px">
-      ${rk.map((r, i) => `<div class="lead ${r.id === meId() ? 'me' : ''}" style="${i === 0 ? 'border-top: 0' : ''}"><span class="rk">${i + 1}</span><span class="nm">${esc(r.name)}${r.id === meId() ? ' <span style="font-size: 12px; font-weight: 500; color: var(--mint)">you</span>' : ''}</span><span class="c">${fmt(r.total)}</span><span class="pay">${prizeFor(i) ? money(prizeFor(i)) : ''}</span></div>`).join('')}
+      ${rk.map((r, i) => `<div class="lead ${r.id === meId() ? 'me' : ''}" style="${i === 0 ? 'border-top: 0' : ''}"><span class="rk">${r.tied ? `<small>T</small>${r.place}` : r.place}</span><span class="nm">${esc(r.name)}${r.id === meId() ? ' <span style="font-size: 12px; font-weight: 500; color: var(--mint)">you</span>' : ''}</span><span class="c">${fmt(r.total)} ${coin(16)}</span><span class="pay">${r.prize ? money(r.prize) : ''}</span></div>`).join('')}
     </section>
   </div>${nav('leaders')}`;
 }
 
 function viewAdmin() {
-  if (!isAdmin()) { location.hash = '#/'; return ''; }
+  if (!isAdmin()) { setTimeout(() => go('#/'), 0); return ''; }
   const s = S.settings;
   if (!S.pinSet) {
     return `<div class="screen">${header()}<h1 class="big">ADMIN</h1>
@@ -699,7 +727,7 @@ function modal() {
   return `<div class="scrim" data-act="modal-close"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="mt" data-stop="1">
     <h3 id="mt">${esc(m.title)}</h3><p>${m.html}</p>
     ${m.settle ? settleBody(m.settle) : ''}
-    ${m.input ? `<input class="in" id="modal-in" placeholder="${esc(m.input)}" autocomplete="off" style="margin-bottom: 12px">` : ''}
+    ${m.input ? `<input class="in" id="modal-in" placeholder="${esc(m.input)}" ${m.secret ? 'type="password" inputmode="numeric" autocomplete="current-password"' : 'autocomplete="off"'} style="margin-bottom: 12px">` : ''}
     <div class="row"><button class="btn ghost" data-act="modal-close">CANCEL</button><button class="btn gold" data-act="modal-ok">${esc(m.ok)}</button></div>
   </div></div>`;
 }
@@ -724,7 +752,8 @@ function settleBody(st) {
     <div class="slist">${rows || `<div class="note" style="padding: 8px 0">No bets in the last ${RECENT_MIN} minutes.</div>`}</div>
     <p class="note" style="margin: 8px 0 14px">${nRefund} of ${total} open bet${total === 1 ? '' : 's'} will be refunded. Bets from the last ${RECENT_MIN} minutes are listed.</p>`;
 }
-function confirmSheet(title, html, ok, fn, input) { ui.modal = { title, html, ok, fn, input }; render(); if (input) setTimeout(() => { const el = document.getElementById('modal-in'); el && el.focus(); }, 30); }
+function focusModalInput() { setTimeout(() => { const el = document.getElementById('modal-in'); el && el.focus(); }, 30); }
+function confirmSheet(title, html, ok, fn, input) { ui.modal = { title, html, ok, fn, input }; render(); if (input) focusModalInput(); }
 
 /* ------------------------------------------------------------ render */
 function render() {
@@ -877,6 +906,7 @@ app.addEventListener('keydown', (ev) => {
     if (next) { next.focus(); next.select && next.select(); }
   }
   if (ev.key === 'Escape' && ui.modal) { ui.modal = null; render(); }
+  if (ev.key === 'Enter' && ev.target.id === 'modal-in') { ev.preventDefault(); act('modal-ok'); }
 });
 
 app.addEventListener('click', (ev) => {
@@ -904,9 +934,34 @@ function editPayload(prefix, ed, e) {
 async function act(a, d = {}) {
   const id = d.id ? Number(d.id) : null;
   switch (a) {
-    case 'pick': localStorage.setItem('santa_player', d.id); location.hash = '#/'; render(); break;
+    case 'pick': {
+      const pl = S.players.find((x) => x.id === d.id);
+      if (!pl) return;
+      if (!pl.is_admin) { localStorage.setItem('santa_player', d.id); go('#/'); break; }
+      const isNew = !S.pinSet;
+      ui.modal = {
+        title: isNew ? `HI ${pl.name.toUpperCase()}! CREATE A PIN` : `${pl.name.toUpperCase()}’S PIN`,
+        html: isNew ? 'Pick 4 to 8 digits. You’ll use it to get in and run the game.' : 'Enter your admin PIN to play as ' + esc(pl.name) + '.',
+        ok: isNew ? 'SAVE PIN' : 'LET ME IN', input: 'PIN', secret: true,
+        fn: async (v) => {
+          const { error } = isNew ? await sb.rpc('set_admin_pin', { p_old: null, p_new: v }) : await sb.rpc('admin_verify', { p_pin: v });
+          if (error) { toast(isNew ? error.message : 'Wrong PIN. Try again.', true); return 'reopen'; }
+          S.pinSet = true;
+          localStorage.setItem('santa_admin_pin', v);
+          localStorage.setItem('santa_player', d.id);
+          go('#/admin');
+        },
+      };
+      render();
+      focusModalInput();
+      break;
+    }
     case 'switch':
-      confirmSheet('Switch player?', 'Pick a different name on the next screen.', 'SWITCH', () => { localStorage.removeItem('santa_player'); location.hash = '#/'; });
+      confirmSheet('Switch player?', 'Pick a different name on the next screen.', 'SWITCH', () => {
+        localStorage.removeItem('santa_player');
+        localStorage.removeItem('santa_admin_pin'); // the next person must enter it again
+        go('#/');
+      });
       break;
     case 'tab': ui.tab = d.tab; render(); break;
     case 'preside': ui.side[id] = d.side === '1'; break;
@@ -920,8 +975,10 @@ async function act(a, d = {}) {
       if (!n || n <= 0) return toast('Enter how many coins to bet.', true);
       const back = Math.floor(n * (side ? e.yes_odds : e.no_odds));
       confirmSheet(`${fmt(n)} on ${sideName(side).toUpperCase()}?`, `If ${sideName(side)}, you get <b>${fmt(back)}</b> back. This is locked in, but you can cash out early for less.`, 'BET', async () => {
+        const oldSvg = app.querySelector(`.stk[data-stk="${meId()}"] svg`);
+        const oldH = oldSvg ? oldSvg.getBoundingClientRect().height : 0;
         const r = await rpc('place_bet', { p_player: meId(), p_event: id, p_side: side, p_stake: n }, `Bet placed! ${fmt(n)} on ${sideName(side)}.`);
-        if (r) { ui.amt[id] = ''; render(); }
+        if (r) { ui.amt[id] = ''; render(); celebrate(meId(), oldH); }
       });
       break;
     }
@@ -1007,7 +1064,7 @@ async function act(a, d = {}) {
     case 'deleteev':
       confirmSheet('Delete this event?', 'Nobody has bet on it, so it will just disappear.', 'DELETE', async () => {
         const r = await rpc('admin_delete_event', { p_pin: pin(), p_event: id }, 'Deleted.');
-        if (r && route().name === 'e') location.hash = '#/';
+        if (r && route().name === 'e') go('#/');
       });
       break;
     case 'reset':
@@ -1062,10 +1119,122 @@ async function act(a, d = {}) {
       if (m.settle) ui.lastSettleMins = m.settle.mins;
       ui.modal = null;
       render();
-      await m.fn(inputVal);
+      if ((await m.fn(inputVal)) === 'reopen') { ui.modal = m; render(); focusModalInput(); }
       break;
     }
   }
+}
+
+
+/* ------------------------------------------------------------ motion */
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Navigate. Same hash means nothing fires, so render directly (that was the
+// "frozen until you tap" bug after Switch).
+function go(hash) {
+  if (location.hash === hash || (hash === '#/' && (location.hash === '' || location.hash === '#'))) render();
+  else location.hash = hash;
+}
+
+// Slide between screens: tabs move in bottom-bar order, an event page pushes in
+// from the right and slides back out. Reduced motion gets a plain cross-fade.
+const TAB_ORDER = ['markets', 'coins', 'leaders', 'table', 'admin'];
+let lastRoute = null;
+function navDirection(from, to) {
+  if (!from) return 'fade';
+  if (to.name === 'e' && from.name !== 'e') return 'fwd';
+  if (from.name === 'e' && to.name !== 'e') return 'back';
+  const a = TAB_ORDER.indexOf(from.name), b = TAB_ORDER.indexOf(to.name);
+  if (a >= 0 && b >= 0 && a !== b) return b > a ? 'fwd' : 'back';
+  return 'fade';
+}
+function onRoute() {
+  const to = route();
+  const dir = reduceMotion() ? 'fade' : navDirection(lastRoute, to);
+  if (to.name === 'e' && lastRoute && lastRoute.name !== 'e') ui.backTo = lastRoute.name === 'markets' ? '#/' : `#/${lastRoute.name}`;
+  lastRoute = to;
+  document.documentElement.dataset.vt = dir;
+  if (document.startViewTransition) { document.startViewTransition(render); return; }
+  render();
+  const scr = app.querySelector('.screen');
+  if (scr && dir !== 'fade') scr.animate([{ transform: `translateX(${dir === 'fwd' ? 48 : -48}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 300, easing: 'cubic-bezier(.16,1,.3,1)' });
+}
+
+// Swipe left/right to move between tabs; swipe right on an event page to go back.
+function tabHashes() {
+  const t = ['#/', '#/coins', '#/leaders'];
+  if (isAdmin()) t.push('#/table', '#/admin');
+  return t;
+}
+let touch = null;
+document.addEventListener('touchstart', (ev) => {
+  const t = ev.touches[0];
+  const busy = ui.modal || ev.touches.length > 1 || ev.target.closest('.twrap, .tabs, .chips, input, select, textarea, .slider');
+  touch = busy ? null : { x: t.clientX, y: t.clientY, at: Date.now() };
+}, { passive: true });
+document.addEventListener('touchend', (ev) => {
+  if (!touch || !me()) return;
+  const t = ev.changedTouches[0];
+  const dx = t.clientX - touch.x, dy = t.clientY - touch.y, dt = Date.now() - touch.at;
+  touch = null;
+  if (dt > 700 || Math.abs(dx) < 70 || Math.abs(dx) < 2 * Math.abs(dy)) return;
+  const r = route();
+  if (r.name === 'e') { if (dx > 0) go(ui.backTo || '#/'); return; }
+  const tabs = tabHashes();
+  const cur = tabs.indexOf(r.name === 'markets' ? '#/' : `#/${r.name}`);
+  const next = tabs[cur + (dx < 0 ? 1 : -1)];
+  if (cur >= 0 && next) go(next);
+}, { passive: true });
+
+// Bet placed: the mantel comes into view, coins drop into your stocking, and
+// the stocking grows from its old size to the new one with a little swing.
+async function celebrate(pid, oldH) {
+  const stk = app.querySelector(`.stk[data-stk="${pid}"]`);
+  const svg = stk && stk.querySelector('svg');
+  if (!svg) return;
+  const reduce = reduceMotion();
+  const N = 6, FALL = 520, GAP = 55;
+  const box = stk.closest('.mantel').getBoundingClientRect();
+  const needScroll = box.top < 60 || box.bottom > innerHeight - 90;
+  // Hold the stocking at its old size from the first frame; it grows once the coins land.
+  const newH = svg.getBoundingClientRect().height;
+  const grow = !reduce && oldH && Math.abs(oldH - newH) > 1 ? oldH / newH : 0;
+  if (grow) svg.style.transform = `scale(${grow})`;
+  if (needScroll) {
+    stk.closest('.mantel').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+    if (!reduce) await new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; addEventListener('scrollend', fin, { once: true }); setTimeout(fin, 900); });
+  }
+  const lab = stk.querySelector('.lab');
+  if (reduce) {
+    lab.animate([{ boxShadow: '0 0 0 2px #F6C344, 0 0 0 0 rgba(246,195,68,0)' }, { boxShadow: '0 0 0 2px #F6C344, 0 0 0 10px rgba(246,195,68,.5)' }, { boxShadow: '0 0 0 2px #F6C344, 0 0 0 0 rgba(246,195,68,0)' }], { duration: 1000 });
+    return;
+  }
+  const r = svg.getBoundingClientRect();
+  const tx = r.left + r.width * 0.42, ty = r.top + Math.min(r.height * 0.12, 8);
+  for (let i = 0; i < N; i++) {
+    const c = document.createElement('div');
+    c.className = 'flycoin';
+    c.innerHTML = coin(20);
+    c.style.left = `${tx - 10}px`;
+    c.style.top = `${ty - 10}px`;
+    document.body.appendChild(c);
+    const sx = (Math.random() - 0.5) * 70, sy = -150 - Math.random() * 60, spin = 360 + Math.random() * 360;
+    c.animate([
+      { transform: `translate(${sx}px, ${sy}px) rotate(0deg) scale(.9)`, opacity: 0 },
+      { opacity: 1, offset: 0.12 },
+      { transform: `translate(0, -4px) rotate(${spin}deg) scale(1)`, opacity: 1, offset: 0.88 },
+      { transform: `translate(0, 8px) rotate(${spin}deg) scale(.35)`, opacity: 0 },
+    ], { duration: FALL, delay: i * GAP, easing: 'cubic-bezier(.45,0,.8,.4)', fill: 'backwards' }).onfinish = () => c.remove();
+  }
+  const after = FALL * 0.85;
+  if (grow) {
+    const a = svg.animate([{ transform: `scale(${grow})` }, { transform: 'scale(1)' }], { duration: 650, delay: after, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'forwards' });
+    a.onfinish = () => { svg.style.transform = ''; a.cancel(); };
+  }
+  stk.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(-7deg)' }, { transform: 'rotate(5deg)' }, { transform: 'rotate(-2deg)' }, { transform: 'rotate(0)' }],
+    { duration: 700, delay: after + (N - 1) * GAP * 0.5, easing: 'ease-out' });
+  lab.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.18)' }, { transform: 'scale(1)' }], { duration: 380, delay: after + (N - 1) * GAP, easing: 'cubic-bezier(.16,1,.3,1)' });
 }
 
 /* ------------------------------------------------------------ boot */
@@ -1080,7 +1249,8 @@ async function boot() {
     app.innerHTML = `<div class="screen"><div class="brand">SANTA MARKET</div><h1 class="big">UH OH</h1><p class="sub">Couldn’t load the game. Check your connection and try again.</p><button class="btn gold" onclick="location.reload()">TRY AGAIN</button></div>`;
     return;
   }
-  window.addEventListener('hashchange', render);
+  lastRoute = route();
+  window.addEventListener('hashchange', onRoute);
   sb.channel('santa').on('postgres_changes', { event: '*', schema: 'public' }, scheduleReload).subscribe();
   setInterval(tick, 1000);
   setInterval(scheduleReload, 30000);
