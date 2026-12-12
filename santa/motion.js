@@ -341,6 +341,8 @@ function sockTo(svg, st, dur = 260) {
   svg.style.transform = sockTf(st);
   svg._an = dur ? svg.animate([{ transform: sockTf(from) }, { transform: sockTf(st) }], { duration: dur, easing: 'cubic-bezier(.3,.7,.4,1)' }) : null;
 }
+// The mantel's own height (what its style sets, without the border), so held heights match a redraw exactly.
+const mantelHeight = (m) => parseFloat(getComputedStyle(m).height) || m.getBoundingClientRect().height;
 // Where every stocking on the mantel is, relative to the mantel, plus the mantel itself.
 function snapMantel() {
   const m = $('.mantel');
@@ -350,7 +352,7 @@ function snapMantel() {
     const r = x.getBoundingClientRect(), svg = $('.sock', x), b = svg && sockBox(svg);
     stk.set(x.dataset.stk, { left: r.left - mr.left, top: r.top - mr.top, width: r.width, html: x.innerHTML, sock: b && { x: b.x - mr.left, y: b.y - mr.top, w: b.w, h: b.h } });
   });
-  return { top: mr.top, height: mr.height, stk };
+  return { top: mr.top, height: mantelHeight(m), stk };
 }
 // After a redraw: keep the mantel where it was on screen (no jump), and hold each stocking at its old spot.
 function holdMantel(snap) {
@@ -401,15 +403,16 @@ let preBet = null; // the mantel just before a bet is sent
     sockTo(svg, start, 0);
     if (labT) labT.nodeValue = fmt(before);
     if (!before && cuff) cuff.style.opacity = 0;
-    const oldMH = snap ? snap.height : 0;
+    // The mantel keeps its old height from the first frame after the redraw; it grows with the stocking below.
+    const oldMH = snap ? snap.height : 0, newMH = mantelHeight(m), resize = oldMH && Math.abs(oldMH - newMH) > 1;
+    if (resize) m.style.height = `${oldMH}px`;
     await showMantel(m);
     const bal = me().coins, w = wallet(bal + stake), wT = textNode($('span', w));
     A(w, [{ transform: 'translate(-50%, -70px)' }, { transform: 'translate(-50%, 0)' }], { duration: 420, fill: 'both' });
     await sleep(380);
     // Coins leave your wallet one at a time. Each one that lands adds to the tally and the stocking grows a step.
     const wcoin = $('.coin', w), N = Math.max(1, Math.min(8, stake)), GAP = 110, FLY = 620;
-    const newMH = m.getBoundingClientRect().height;
-    if (oldMH && Math.abs(oldMH - newMH) > 1) m.animate([{ height: `${oldMH}px` }, { height: `${newMH}px` }], { duration: FLY + GAP * (N - 1), delay: FLY * 0.6, easing: 'ease-in-out', fill: 'backwards' });
+    if (resize) { m.style.height = `${newMH}px`; m.animate([{ height: `${oldMH}px` }, { height: `${newMH}px` }], { duration: FLY + GAP * (N - 1), delay: FLY * 0.6, easing: 'ease-in-out', fill: 'backwards' }); }
     const mouth = () => { const s2 = $('.sock', stkOf() || stk); if (!s2) return null; const b2 = sockBox(s2); return [b2.x, b2.y + 4]; };
     const flights = [];
     for (let i = 0; i < N; i++) {
@@ -535,7 +538,7 @@ onRender(({ arrived, route: r }) => {
     Object.assign(ghost.style, { position: 'absolute', left: `${o.left}px`, top: `${o.top}px`, width: `${o.width}px`, zIndex: 3 });
     m.appendChild(ghost);
     const gsock = $('.sock', ghost), glab = $('.lab', ghost), gT = textNode(glab), had = gT ? numOf({ textContent: gT.nodeValue }) : 0;
-    const newMH = m.getBoundingClientRect().height;
+    const newMH = mantelHeight(m);
     if (Math.abs(snap.height - newMH) > 1) m.style.height = `${snap.height}px`;
     const hbt = textNode($('.top .bal'));
     if (hbt) hbt.nodeValue = fmt(bal0);
@@ -549,7 +552,7 @@ onRender(({ arrived, route: r }) => {
     const end = sockFrom(sockBox($('.sock', mine)), sockBox(gsock));
     const N = 8, GAP = 90, FLY = 600, got = bal1 - bal0;
     const mouth = () => { if (!gsock.isConnected) return null; const b = sockBox(gsock); return [b.x, b.y + 6]; };
-    if (Math.abs(snap.height - newMH) > 1) { m.style.height = ''; m.animate([{ height: `${snap.height}px` }, { height: `${newMH}px` }], { duration: GAP * N + 300, easing: 'ease-in-out' }); }
+    if (Math.abs(snap.height - newMH) > 1) { m.style.height = `${newMH}px`; m.animate([{ height: `${snap.height}px` }, { height: `${newMH}px` }], { duration: GAP * N + 300, easing: 'ease-in-out' }); }
     const flights = [];
     for (let i = 0; i < N; i++) {
       const p = (i + 1) / N;
