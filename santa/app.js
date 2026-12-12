@@ -10,7 +10,7 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { pe
 const app = document.getElementById('app');
 
 const S = { settings: null, players: [], events: [], bets: [], offset: 0, loaded: false, pinSet: true };
-const ui = { tab: 'open', q: '', side: {}, amt: {}, edit: {}, newEv: { mode: 'prob' }, modal: null, busy: false };
+const ui = { tbl: { edits: {}, sel: new Set(), filter: 'all', q: '', bulk: {} }, tab: 'open', q: '', side: {}, amt: {}, edit: {}, newEv: { mode: 'prob' }, modal: null, busy: false };
 
 /* ------------------------------------------------------------ helpers */
 const $ = (sel) => app.querySelector(sel);
@@ -63,6 +63,13 @@ function position(eid, pid, t = now()) {
     exit: ls.reduce((a, b) => a + exitValue(b.stake, e, t), 0),
     lots: ls,
   };
+}
+// Before an event starts anyone can sell back at full price. After the start,
+// only events with cash out allowed can be sold, at the pro-rated value.
+function canCashOut(e, t = now()) {
+  if (e.status !== 'open') return false;
+  const ph = phase(e, t);
+  return e.cash_out || ph === 'upcoming' || ph === 'unscheduled';
 }
 const inBets = (pid) => S.bets.filter((b) => b.player_id === pid && b.state === 'active').reduce((a, b) => a + b.stake, 0);
 function ranking() {
@@ -117,6 +124,7 @@ const ICON = {
   coins: '<circle cx="8" cy="8" r="6"/><path d="M18.1 10.4A6 6 0 1 1 10.3 18M7 6h1v4M16.7 13.9l.7.7-2.8 2.8"/>',
   leaders: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.7V17c0 .6-.5 1-1 1.2C7.9 18.8 7 20.2 7 22M14 14.7V17c0 .6.5 1 1 1.2 1.1.6 2 2 2 3.8M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
   admin: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
 };
 const icon = (n, s = 24, w = 1.8) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
@@ -189,7 +197,7 @@ function header() {
 
 function nav(active) {
   const items = [['markets', 'Markets', '#/'], ['coins', 'My coins', '#/coins'], ['leaders', 'Leaders', '#/leaders']];
-  if (isAdmin()) items.push(['admin', 'Admin', '#/admin']);
+  if (isAdmin()) items.push(['table', 'Table', '#/table'], ['admin', 'Admin', '#/admin']);
   return `<nav class="bottom" aria-label="Main"><div class="in">${items
     .map(([k, l, h]) => `<a href="${h}" class="${k === active ? 'on' : ''}"${k === active ? ' aria-current="page"' : ''}>${icon(k)}${l}</a>`)
     .join('')}</div></nav>`;
@@ -239,7 +247,7 @@ function viewMarkets() {
     const pos = position(e.id, pid, t);
     const settled = e.status === 'resolved' || e.status === 'cancelled';
     const myLine = pos
-      ? `You: ${fmt(pos.stake)} on ${sideName(pos.side)} · ${e.cash_out ? `cash out <span data-exit="${e.id}">${fmt(pos.exit)}</span>` : 'locked till settled'}`
+      ? `You: ${fmt(pos.stake)} on ${sideName(pos.side)} · ${canCashOut(e, t) ? `cash out <span data-exit="${e.id}">${fmt(pos.exit)}</span>` : 'locked till settled'}`
       : settled ? settledLine(e.id, pid) : '';
     const right = settled
       ? `<div class="orn ${e.outcome ? 'yes' : 'no'}" aria-hidden="true">${e.status === 'cancelled' ? 'VOID' : e.outcome ? 'YES' : 'NO'}</div>`
@@ -250,7 +258,7 @@ function viewMarkets() {
       <a href="#/e/${e.id}" style="text-decoration: none; color: inherit">
         <div class="when ${st.cls}" data-status="${e.id}">${esc(st.text)}</div>
         <div class="t">${esc(e.title)}</div>
-        ${!e.cash_out && !settled ? '<div class="tag">NO CASH OUT</div>' : ''}
+        ${!e.cash_out && !settled ? `<div class="tag">${canCashOut(e, t) ? 'NO CASH OUT ONCE IT STARTS' : 'NO CASH OUT'}</div>` : ''}
         ${myLine ? `<div class="mine">${myLine}</div>` : ''}
       </a>${right}</div>`;
   });
@@ -351,25 +359,26 @@ function viewEvent(id) {
       <div class="chips">${chips.map((v) => `<button data-act="amt" data-id="${id}" data-v="${v}">${fmt(v)}</button>`).join('')}<button data-act="amt" data-id="${id}" data-v="${Math.min(room, pl.coins)}">Max ${fmt(Math.min(room, pl.coins))}</button></div>
       <div class="preview" id="preview">${previewText(e, side, amt)}</div>
       <button class="btn gold full" style="margin-top: 12px" data-act="bet" data-id="${id}" ${side === undefined ? 'disabled' : ''}>${pos ? 'ADD TO MY BET' : 'PLACE BET'}</button>
-      <div class="note">Locked in once placed. ${e.cash_out ? 'Cash out any time for a value that drops from your full stake at the start to 0 at the end.' : '<b style="color: var(--gold)">No cash out on this event:</b> your bet stays in until Kevin settles it.'} Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
+      <div class="note">Locked in once placed. ${e.cash_out ? 'Cash out for your full stake before it starts. After that, the value drops to 0 by the end.' : '<b style="color: var(--gold)">No cash out once it starts.</b> Before then you can sell back for what you paid.'} Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
     </section>`;
   } else if (open && pos) {
     betBox = `<div class="note" style="margin-top: 10px">You’re at the ${fmt(s.max_bet)}-coin max for this event.</div>`;
   }
 
   let posBox = '';
-  if (pos && !e.cash_out) {
+  if (pos && !canCashOut(e, t)) {
     posBox = `<section class="card tin cream" style="margin-top: 12px">
       <div style="font-size: 13px; font-weight: 600; color: #6A3A42">Your ${fmt(pos.stake)} on ${sideName(pos.side)} · pays ${fmt(pos.pays)} if ${sideName(pos.side)}</div>
       <div style="font: 400 34px/1 var(--display); color: var(--green); margin-top: 4px">LOCKED TILL SETTLED</div>
-      <div class="note" style="color: #6A3A42">Kevin turned off cash out for this event.</div>
+      <div class="note" style="color: #6A3A42">Cash out closed when this event started.</div>
     </section>`;
   } else if (pos) {
     const share = pos.stake ? Math.round((pos.exit / pos.stake) * 100) : 0;
+    const closesNote = !e.cash_out ? `<div class="note" style="color: #6A3A42">Full price until it starts. No cash out after that.</div>` : '';
     posBox = `<section class="card tin cream pos" style="margin-top: 12px">
       <div><div style="font-size: 13px; font-weight: 600; color: #6A3A42">Your ${fmt(pos.stake)} on ${sideName(pos.side)} · pays ${fmt(pos.pays)} if ${sideName(pos.side)}</div>
         <div style="font: 400 54px/0.9 var(--display); color: var(--green)"><span data-exit="${id}">${fmt(pos.exit)}</span> <span style="font-size: 22px; color: var(--ink)">TO CASH OUT</span></div>
-        <div class="bar"><div data-exitbar="${id}" style="width: ${share}%"></div></div></div>
+        <div class="bar"><div data-exitbar="${id}" style="width: ${share}%"></div></div>${closesNote}</div>
       <button class="orn yes" style="width: 78px; height: 78px; font-size: 21px" data-act="cashout" data-id="${id}">CASH<br>OUT</button>
     </section>`;
   }
@@ -431,7 +440,7 @@ function adminEventBox(e) {
       <div style="flex: 1.6"><label class="f" for="ed-start">Starts</label><input class="in" id="ed-start" type="datetime-local" value="${esc(ed.start ?? toLocalInput(e.starts_at))}" data-bind="edstart" data-id="${e.id}"></div>
       <div><label class="f" for="ed-hours">Hours</label><input class="in" id="ed-hours" inputmode="decimal" value="${esc(ed.hours ?? trim0(e.duration_minutes / 60))}" data-bind="edhours" data-id="${e.id}"></div>
     </div>
-    <label class="check"><input type="checkbox" data-bind="edcash" data-id="${e.id}" ${(ed.cashOut ?? e.cash_out) ? 'checked' : ''}><span>Allow cash out <small>(pro-rated by time passed)</small></span></label>
+    <label class="check"><input type="checkbox" data-bind="edcash" data-id="${e.id}" ${(ed.cashOut ?? e.cash_out) ? 'checked' : ''}><span>Allow cash out after start <small>(pro-rated; before start it’s always full price)</small></span></label>
     <div class="note" style="color: #6A3A42">New odds only apply to new bets. Leave Starts empty and cash-out stays at 100% until you set it.</div>
     <div class="row" style="margin-top: 10px">
       <button class="btn red sm" data-act="saveev" data-id="${e.id}">SAVE</button>
@@ -445,6 +454,136 @@ function adminEventBox(e) {
       ${!hasBets ? `<button class="btn ghost sm" style="color: var(--ink); border-color: var(--ink)" data-act="deleteev" data-id="${e.id}">DELETE</button>` : ''}
     </div>
   </section>`;
+}
+
+
+/* --- admin table: every event in one editable grid */
+const TBL_COLS = ['title', 'prob', 'yes', 'no', 'start', 'hours'];
+function tblRow(e) {
+  const ed = ui.tbl.edits[e.id] || {};
+  const base = { p: Number(e.yes_prob), y: Number(e.yes_odds), n: Number(e.no_odds) };
+  const tr = ed.val !== undefined ? oddsTriple(ed.mode, ed.val) : base;
+  return {
+    title: ed.title ?? e.title,
+    mode: ed.mode, val: ed.val, tr, badOdds: ed.val !== undefined && !tr,
+    start: ed.start ?? toLocalInput(e.starts_at),
+    hours: ed.hours ?? trim0(e.duration_minutes / 60),
+    cash: ed.cash ?? e.cash_out,
+    status: ed.status ?? e.status,
+  };
+}
+function tblDirty(e) {
+  if (!ui.tbl.edits[e.id]) return false;
+  const r = tblRow(e);
+  return r.badOdds || r.title.trim() !== e.title || (r.tr && r.tr.p !== Number(e.yes_prob)) || r.start !== toLocalInput(e.starts_at)
+    || Math.round(parseFloat(r.hours) * 60) !== e.duration_minutes || r.cash !== e.cash_out || r.status !== e.status;
+}
+function tblProblem(e) {
+  const r = tblRow(e);
+  if (r.badOdds) return 'Chance must be 1–99% and payouts more than 1×.';
+  if (!r.title.trim()) return 'Give it a name.';
+  if (!(parseFloat(r.hours) > 0)) return 'Hours must be more than 0.';
+  return '';
+}
+function tblList() {
+  const f = ui.tbl.filter;
+  const q = ui.tbl.q.trim().toLowerCase();
+  return S.events.filter((e) => {
+    if (f === 'draft' && e.status !== 'draft') return false;
+    if (f === 'open' && e.status !== 'open') return false;
+    if (f === 'settled' && !(e.status === 'resolved' || e.status === 'cancelled')) return false;
+    if (f === 'changed' && !tblDirty(e)) return false;
+    return !q || e.title.toLowerCase().includes(q);
+  });
+}
+const tblEditable = (e) => e.status === 'draft' || e.status === 'open';
+
+function tblRowHTML(e, i) {
+  const r = tblRow(e);
+  const ed = tblEditable(e);
+  const dis = ed ? '' : 'disabled';
+  const sel = ui.tbl.sel.has(e.id);
+  const act = lots(e.id);
+  const staked = act.reduce((a, b) => a + b.stake, 0);
+  const cell = (m, x) => (r.mode === m && r.val !== undefined ? r.val : r.tr ? trim0(x) : '');
+  const inp = (col, val, extra = '') => `<input class="ti" id="t-${e.id}-${col}" data-tbl="${col}" data-id="${e.id}" value="${esc(val)}" ${dis} ${extra}>`;
+  let status, actions = '';
+  if (e.status === 'resolved') status = `<span class="pill ${e.outcome ? 'y' : 'n'}">${e.outcome ? 'YES' : 'NO'}</span>`;
+  else if (e.status === 'cancelled') status = '<span class="pill v">VOID</span>';
+  else status = `<select class="ti" id="t-${e.id}-status" data-tbl="status" data-id="${e.id}"><option value="draft" ${r.status === 'draft' ? 'selected' : ''}>Draft</option><option value="open" ${r.status === 'open' ? 'selected' : ''}>Open</option></select>`;
+  if (e.status === 'open') actions = `<button class="tb y" data-act="resolve" data-id="${e.id}" data-v="1" title="Settle as Yes">YES</button><button class="tb n" data-act="resolve" data-id="${e.id}" data-v="0" title="Settle as No">NO</button><button class="tb" data-act="cancelev" data-id="${e.id}" title="Invalidate and refund">VOID</button>`;
+  else if (e.status === 'draft') actions = `<button class="tb" data-act="cancelev" data-id="${e.id}">VOID</button>`;
+  if (ed && !S.bets.some((b) => b.event_id === e.id)) actions += `<button class="tb" data-act="deleteev" data-id="${e.id}" title="Delete">DEL</button>`;
+  const problem = tblDirty(e) ? tblProblem(e) : '';
+  return `<tr class="${tblDirty(e) ? 'dirty' : ''} ${ed ? '' : 'done'} ${sel ? 'sel' : ''}" data-row="${e.id}">
+    <td class="stick"><div class="tcell"><input type="checkbox" class="tsel" data-tsel="${e.id}" ${sel ? 'checked' : ''} aria-label="Select ${esc(e.title)}">
+      <span class="tn">${i + 1}</span>${inp('title', r.title, 'style="min-width: 0; flex: 1"')}</div>${problem ? `<div class="terr">${esc(problem)}</div>` : ''}</td>
+    <td>${inp('prob', cell('prob', r.tr && r.tr.p), 'inputmode="decimal" data-mode="prob"')}</td>
+    <td>${inp('yes', cell('yes', r.tr && r.tr.y), 'inputmode="decimal" data-mode="yes"')}</td>
+    <td>${inp('no', cell('no', r.tr && r.tr.n), 'inputmode="decimal" data-mode="no"')}</td>
+    <td><input class="ti" type="datetime-local" id="t-${e.id}-start" data-tbl="start" data-id="${e.id}" value="${esc(r.start)}" ${dis}></td>
+    <td>${inp('hours', r.hours, 'inputmode="decimal"')}</td>
+    <td class="c"><input type="checkbox" class="tchk" data-tbl="cash" data-id="${e.id}" ${r.cash ? 'checked' : ''} ${dis} aria-label="Allow cash out after start"></td>
+    <td>${status}</td>
+    <td class="r">${act.length ? `${act.length} · ${fmt(staked)}` : '<span class="mutedink">—</span>'}</td>
+    <td class="acts">${actions}</td>
+  </tr>`;
+}
+
+function tblSaveBar() {
+  const dirty = S.events.filter(tblDirty);
+  const bad = dirty.filter(tblProblem).length;
+  if (!dirty.length) return '<div class="tsave" id="tsave" hidden></div>';
+  return `<div class="tsave" id="tsave"><span><b>${dirty.length}</b> unsaved change${dirty.length === 1 ? '' : 's'}${bad ? ` · <span style="color: #FFB0BC">${bad} need fixing</span>` : ''}</span>
+    <button class="btn ghost sm" data-act="tbl-discard">DISCARD</button><button class="btn gold sm" data-act="tbl-save" ${bad ? 'disabled' : ''}>SAVE ALL</button></div>`;
+}
+
+function viewTable() {
+  if (!isAdmin()) { location.hash = '#/'; return ''; }
+  if (!S.pinSet || !pin()) return viewAdmin().replace(nav('admin'), nav('table'));
+  const T = ui.tbl;
+  const list = tblList();
+  const counts = { all: S.events.length, draft: S.events.filter((e) => e.status === 'draft').length, open: S.events.filter((e) => e.status === 'open').length,
+    settled: S.events.filter((e) => e.status === 'resolved' || e.status === 'cancelled').length, changed: S.events.filter(tblDirty).length };
+  const tabs = [['all', 'All'], ['draft', 'Drafts'], ['open', 'Open'], ['settled', 'Settled'], ['changed', 'Unsaved']];
+  const selVisible = list.filter((e) => T.sel.has(e.id) && tblEditable(e));
+  const allSel = list.length && list.filter(tblEditable).every((e) => T.sel.has(e.id));
+  const bulk = selVisible.length ? `<div class="tbulk">
+      <b>${selVisible.length} selected</b>
+      <span class="grp"><input class="ti" id="bk-prob" inputmode="decimal" placeholder="Yes %" value="${esc(T.bulk.prob || '')}" style="width: 76px"><button class="tb" data-act="tbl-bulk" data-k="prob">SET %</button></span>
+      <span class="grp"><input class="ti" type="datetime-local" id="bk-start" value="${esc(T.bulk.start || '')}"><input class="ti" id="bk-hours" inputmode="decimal" placeholder="Hrs" value="${esc(T.bulk.hours || '')}" style="width: 60px"><button class="tb" data-act="tbl-bulk" data-k="time">SET TIME</button></span>
+      <span class="grp"><button class="tb" data-act="tbl-bulk" data-k="cash1">CASH OUT ON</button><button class="tb" data-act="tbl-bulk" data-k="cash0">OFF</button></span>
+      <span class="grp"><button class="tb" data-act="tbl-bulk" data-k="open">OPEN</button><button class="tb" data-act="tbl-bulk" data-k="draft">DRAFT</button></span>
+      <button class="tb" data-act="tbl-clearsel">CLEAR</button>
+    </div>` : `<div class="note" style="margin-top: 10px">Tick rows to change many at once. Enter jumps down a column. Nothing saves until you tap Save all.</div>`;
+  return `<div class="screen">${header()}
+    <h1 class="big">EVENT TABLE</h1>
+    <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab ${k === T.filter ? 'on' : ''}" role="tab" aria-selected="${k === T.filter}" data-act="tbl-filter" data-f="${k}">${l} · ${counts[k]}</button>`).join('')}</div>
+    <input class="search" id="tbl-search" type="search" placeholder="Search events" value="${esc(T.q)}" data-bind="tq" autocomplete="off">
+    ${bulk}
+    <div class="twrap tin"><table class="tbl">
+      <thead><tr>
+        <th class="stick"><div class="tcell"><input type="checkbox" class="tsel" data-act="tbl-selall" ${allSel ? 'checked' : ''} aria-label="Select all shown"><span>Event</span></div></th>
+        <th>Yes %</th><th>Yes ×</th><th>No ×</th><th>Starts</th><th>Hrs</th><th class="c" title="Allow cash out after start">Cash out</th><th>Status</th><th class="r">Bets</th><th></th>
+      </tr></thead>
+      <tbody>${list.map(tblRowHTML).join('') || `<tr><td colspan="10" class="empty" style="color: var(--ink)">No events here.</td></tr>`}</tbody>
+    </table></div>
+    ${tblSaveBar()}
+  </div>${nav('table')}`;
+}
+
+function tblRefreshRow(id) {
+  const e = S.events.find((x) => x.id === id);
+  const tr = app.querySelector(`tr[data-row="${id}"]`);
+  if (!e || !tr) return;
+  const dirty = tblDirty(e);
+  tr.classList.toggle('dirty', dirty);
+  const problem = dirty ? tblProblem(e) : '';
+  let err = tr.querySelector('.terr');
+  if (problem && !err) { err = document.createElement('div'); err.className = 'terr'; tr.querySelector('td.stick').appendChild(err); }
+  if (err) { if (problem) err.textContent = problem; else err.remove(); }
+  const bar = document.getElementById('tsave');
+  if (bar) { const h = document.createElement('div'); h.innerHTML = tblSaveBar(); bar.replaceWith(h.firstElementChild); }
 }
 
 function viewCoins() {
@@ -513,12 +652,13 @@ function viewAdmin() {
   const unscheduled = S.events.filter((e) => !e.starts_at && (e.status === 'draft' || e.status === 'open')).length;
   const ne = ui.newEv;
   return `<div class="screen">${header()}<h1 class="big">ADMIN</h1>
+    <a class="btn cream full" href="#/table" style="display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 12px; text-decoration: none">${icon('table', 22, 2)} EDIT ALL EVENTS IN A TABLE</a>
     <section class="card tin" style="margin-top: 12px"><h2 class="sec">NEW EVENT</h2>
       <label class="f" for="ne-title">What might happen?</label><input class="in" id="ne-title" value="${esc(ne.title || '')}" data-bind="netitle" placeholder="Dad falls asleep before the movie ends">
       ${oddsInputs('ne', ne, null)}
       <div class="row"><div style="flex: 1.6"><label class="f" for="ne-start">Starts (optional)</label><input class="in" id="ne-start" type="datetime-local" value="${esc(ne.start || '')}" data-bind="nestart"></div>
       <div><label class="f" for="ne-hours">Hours</label><input class="in" id="ne-hours" inputmode="decimal" value="${esc(ne.hours ?? '6')}" data-bind="nehours"></div></div>
-      <label class="check light"><input type="checkbox" data-bind="necash" ${ne.cashOut === false ? '' : 'checked'}><span>Allow cash out <small>(pro-rated by time passed)</small></span></label>
+      <label class="check light"><input type="checkbox" data-bind="necash" ${ne.cashOut === false ? '' : 'checked'}><span>Allow cash out after start <small>(pro-rated; before start it’s always full price)</small></span></label>
       <div class="row" style="margin-top: 12px"><button class="btn gold sm" data-act="newev" data-publish="1">ADD + PUBLISH</button><button class="btn ghost sm" data-act="newev">SAVE AS DRAFT</button></div>
     </section>
 
@@ -600,7 +740,9 @@ function render() {
   else if (r.name === 'coins') html = viewCoins();
   else if (r.name === 'leaders') html = viewLeaders();
   else if (r.name === 'admin') html = viewAdmin();
+  else if (r.name === 'table') html = viewTable();
   else html = viewMarkets();
+  app.classList.toggle('wide', r.name === 'table' && !!me());
   app.innerHTML = html + modal();
   if (render._route === location.hash) window.scrollTo(0, y); else window.scrollTo(0, 0);
   render._route = location.hash;
@@ -648,8 +790,13 @@ app.addEventListener('input', (ev) => {
     notes[notes.length - 1].replaceWith(holder.querySelector('p.note'));
     return;
   }
+  if (el.dataset.tbl) { tblInput(el); return; }
+  if (el.id === 'bk-prob') { ui.tbl.bulk.prob = el.value; return; }
+  if (el.id === 'bk-start') { ui.tbl.bulk.start = el.value; return; }
+  if (el.id === 'bk-hours') { ui.tbl.bulk.hours = el.value; return; }
   const b = el.dataset.bind;
   if (!b) return;
+  if (b === 'tq') { ui.tbl.q = el.value; render(); return; }
   const id = Number(el.dataset.id);
   if (b === 'q') { ui.q = el.value; render(); return; }
   if (b === 'amt') {
@@ -684,9 +831,37 @@ app.addEventListener('input', (ev) => {
   if (b === 'necash') ui.newEv.cashOut = el.checked;
 });
 
+function tblInput(el) {
+  const id = Number(el.dataset.id);
+  const col = el.dataset.tbl;
+  const ed = (ui.tbl.edits[id] ||= {});
+  if (col === 'title') ed.title = el.value;
+  else if (col === 'start') ed.start = el.value;
+  else if (col === 'hours') ed.hours = el.value;
+  else if (col === 'cash') ed.cash = el.checked;
+  else if (col === 'status') ed.status = el.value;
+  else if (col === 'prob' || col === 'yes' || col === 'no') {
+    ed.mode = col; ed.val = el.value;
+    const tr = oddsTriple(col, el.value);
+    ['prob', 'yes', 'no'].forEach((m) => {
+      if (m === col) return;
+      const inp = document.getElementById(`t-${id}-${m}`);
+      if (inp) inp.value = tr ? trim0(m === 'prob' ? tr.p : m === 'yes' ? tr.y : tr.n) : '';
+    });
+  }
+  tblRefreshRow(id);
+}
+
 // Checkboxes: older Safari only fires change, not input.
 app.addEventListener('change', (ev) => {
   const el = ev.target;
+  if (el.dataset.tbl === 'cash' || el.dataset.tbl === 'status') { tblInput(el); return; }
+  if (el.dataset.tsel) {
+    const id = Number(el.dataset.tsel);
+    if (el.checked) ui.tbl.sel.add(id); else ui.tbl.sel.delete(id);
+    render();
+    return;
+  }
   if (el.type !== 'checkbox') return;
   if (el.dataset.bind === 'edcash') (ui.edit[Number(el.dataset.id)] ||= { mode: 'prob' }).cashOut = el.checked;
   if (el.dataset.bind === 'necash') ui.newEv.cashOut = el.checked;
@@ -695,6 +870,12 @@ app.addEventListener('change', (ev) => {
 app.addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter' && ev.target.id === 'pinin') act('unlock');
   if (ev.key === 'Enter' && ev.target.id === 'amt') act('bet', { id: route().id });
+  if (ev.key === 'Enter' && ev.target.dataset.tbl && TBL_COLS.includes(ev.target.dataset.tbl)) {
+    ev.preventDefault();
+    const cells = [...app.querySelectorAll(`input[data-tbl="${ev.target.dataset.tbl}"]:not([disabled])`)];
+    const next = cells[cells.indexOf(ev.target) + (ev.shiftKey ? -1 : 1)];
+    if (next) { next.focus(); next.select && next.select(); }
+  }
   if (ev.key === 'Escape' && ui.modal) { ui.modal = null; render(); }
 });
 
@@ -702,7 +883,7 @@ app.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-act]');
   if (!el) return;
   if (el.dataset.act === 'modal-close' && ev.target.closest('[data-stop]') && !ev.target.closest('button')) return;
-  if (el.dataset.act !== 'preside') ev.preventDefault(); // preside links still navigate
+  if (el.dataset.act !== 'preside' && el.type !== 'checkbox') ev.preventDefault(); // preside links still navigate
   act(el.dataset.act, el.dataset);
 });
 
@@ -826,7 +1007,7 @@ async function act(a, d = {}) {
     case 'deleteev':
       confirmSheet('Delete this event?', 'Nobody has bet on it, so it will just disappear.', 'DELETE', async () => {
         const r = await rpc('admin_delete_event', { p_pin: pin(), p_event: id }, 'Deleted.');
-        if (r) location.hash = '#/';
+        if (r && route().name === 'e') location.hash = '#/';
       });
       break;
     case 'reset':
@@ -834,6 +1015,45 @@ async function act(a, d = {}) {
 (typed) =>
         rpc('admin_reset_game', { p_pin: pin(), p_confirm: typed }, 'Game reset.'), 'Type RESET');
       break;
+    case 'tbl-filter': ui.tbl.filter = d.f; render(); break;
+    case 'tbl-selall': {
+      const ids = tblList().filter(tblEditable).map((e) => e.id);
+      const all = ids.length && ids.every((i) => ui.tbl.sel.has(i));
+      ids.forEach((i) => (all ? ui.tbl.sel.delete(i) : ui.tbl.sel.add(i)));
+      render();
+      break;
+    }
+    case 'tbl-clearsel': ui.tbl.sel.clear(); render(); break;
+    case 'tbl-bulk': {
+      const ids = tblList().filter((e) => ui.tbl.sel.has(e.id) && tblEditable(e)).map((e) => e.id);
+      const B = ui.tbl.bulk;
+      if (d.k === 'prob' && !oddsTriple('prob', B.prob)) return toast('Enter a Yes chance from 1 to 99.', true);
+      if (d.k === 'time' && !(parseFloat(B.hours) > 0) && !B.start) return toast('Pick a start time or hours.', true);
+      ids.forEach((id) => {
+        const ed = (ui.tbl.edits[id] ||= {});
+        if (d.k === 'prob') { ed.mode = 'prob'; ed.val = String(B.prob); }
+        if (d.k === 'time') { if (B.start) ed.start = B.start; if (parseFloat(B.hours) > 0) ed.hours = String(B.hours); }
+        if (d.k === 'cash1') ed.cash = true;
+        if (d.k === 'cash0') ed.cash = false;
+        if (d.k === 'open' || d.k === 'draft') ed.status = d.k;
+      });
+      toast(`Changed ${ids.length} row${ids.length === 1 ? '' : 's'}. Tap Save all to keep it.`);
+      render();
+      break;
+    }
+    case 'tbl-discard': ui.tbl.edits = {}; render(); break;
+    case 'tbl-save': {
+      const dirty = S.events.filter(tblDirty);
+      if (!dirty.length) return;
+      const rows = dirty.map((e) => {
+        const r = tblRow(e);
+        return { id: e.id, title: r.title.trim(), yes_prob: r.tr.p, starts_at: fromLocalInput(r.start),
+          duration_minutes: Math.round(parseFloat(r.hours) * 60), cash_out: r.cash, status: r.status };
+      });
+      const res = await rpc('admin_save_events', { p_pin: pin(), p_rows: rows }, (n) => `Saved ${n} event${n === 1 ? '' : 's'}.`);
+      if (res) { dirty.forEach((e) => delete ui.tbl.edits[e.id]); render(); }
+      break;
+    }
     case 'modal-close': ui.modal = null; render(); break;
     case 'modal-ok': {
       const m = ui.modal;

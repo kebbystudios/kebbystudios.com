@@ -39,7 +39,7 @@ create table if not exists public.events (
   no_odds numeric(8,2) not null default 2.00,
   starts_at timestamptz,
   duration_minutes int not null default 360 check (duration_minutes > 0),
-  cash_out boolean not null default true, -- may players cash out early?
+  cash_out boolean not null default true, -- may players cash out after the start? (before it, always at full price)
   status text not null default 'draft' check (status in ('draft','open','resolved','cancelled')),
   outcome boolean,
   resolved_at timestamptz,
@@ -165,7 +165,9 @@ begin
   select * into e from events where id = p_event for update;
   if not found then raise exception 'That event no longer exists.'; end if;
   if e.status <> 'open' then raise exception 'This event is already settled.'; end if;
-  if not e.cash_out then raise exception 'Cash out is turned off for this event.'; end if;
+  if not e.cash_out and e.starts_at is not null and now() >= e.starts_at then
+    raise exception 'Cash out closed when this event started.';
+  end if;
   for r in select * from bets where event_id = p_event and player_id = p_player and state = 'active' for update loop
     v := exit_value(r.stake, e.starts_at, e.duration_minutes);
     update bets set state = 'cashed_out', returned = v, settled_at = now() where id = r.id;
@@ -181,15 +183,15 @@ end $$;
 -- Create (p_id null) or edit an event. Give ONE of p_yes_prob (percent),
 -- p_yes_odds, or p_no_odds; the rest is worked out from it. New odds apply to
 -- new bets only: bets already placed keep the odds they were placed at.
-drop function if exists public.admin_save_event(text, bigint, text, numeric, numeric, numeric, timestamptz, int, text);
-create or replace function public.admin_save_event(
-  p_pin text, p_id bigint, p_title text,
+-- Internal: create (p_id null) or edit one event. Only callable from the
+-- PIN-checked admin functions below, never from the app directly.
+create or replace function public._save_event(
+  p_id bigint, p_title text,
   p_yes_prob numeric, p_yes_odds numeric, p_no_odds numeric,
   p_starts_at timestamptz, p_duration_minutes int, p_cash_out boolean, p_status text)
 returns bigint language plpgsql security definer set search_path = public as $$
 declare e events; p numeric; new_id bigint;
 begin
-  perform _check_admin(p_pin);
   if p_id is not null then
     select * into e from events where id = p_id for update;
     if not found then raise exception 'That event no longer exists.'; end if;
@@ -230,6 +232,36 @@ begin
     status = coalesce(p_status, status)
   where id = p_id;
   return p_id;
+end $$;
+
+drop function if exists public.admin_save_event(text, bigint, text, numeric, numeric, numeric, timestamptz, int, text);
+create or replace function public.admin_save_event(
+  p_pin text, p_id bigint, p_title text,
+  p_yes_prob numeric, p_yes_odds numeric, p_no_odds numeric,
+  p_starts_at timestamptz, p_duration_minutes int, p_cash_out boolean, p_status text)
+returns bigint language plpgsql security definer set search_path = public as $$
+begin
+  perform _check_admin(p_pin);
+  return _save_event(p_id, p_title, p_yes_prob, p_yes_odds, p_no_odds, p_starts_at, p_duration_minutes, p_cash_out, p_status);
+end $$;
+
+-- Save many edited events at once (the admin table). All or nothing: one bad
+-- row cancels the whole save and the error names the event.
+create or replace function public.admin_save_events(p_pin text, p_rows jsonb)
+returns int language plpgsql security definer set search_path = public as $$
+declare r jsonb; n int := 0;
+begin
+  perform _check_admin(p_pin);
+  for r in select * from jsonb_array_elements(p_rows) loop
+    begin
+      perform _save_event((r->>'id')::bigint, r->>'title', (r->>'yes_prob')::numeric, null, null,
+        (r->>'starts_at')::timestamptz, (r->>'duration_minutes')::int, (r->>'cash_out')::boolean, r->>'status');
+    exception when others then
+      raise exception '%: %', coalesce(r->>'title', (select title from events where id = (r->>'id')::bigint), 'Event'), sqlerrm;
+    end;
+    n := n + 1;
+  end loop;
+  return n;
 end $$;
 
 create or replace function public.admin_publish_drafts(p_pin text)
@@ -371,7 +403,7 @@ grant execute on function
   public.server_now(), public.admin_pin_is_set(), public.admin_verify(text), public.set_admin_pin(text, text),
   public.place_bet(text, bigint, boolean, int), public.cash_out(text, bigint),
   public.admin_save_event(text, bigint, text, numeric, numeric, numeric, timestamptz, int, boolean, text),
-  public.admin_publish_drafts(text), public.admin_schedule_unscheduled(text, timestamptz, int),
+  public.admin_save_events(text, jsonb), public.admin_publish_drafts(text), public.admin_schedule_unscheduled(text, timestamptz, int),
   public.admin_resolve(text, bigint, boolean, int), public.admin_cancel(text, bigint),
   public.admin_delete_event(text, bigint), public.admin_save_settings(text, int, int, int, numeric, int[]),
   public.admin_reset_game(text, text)
