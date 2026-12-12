@@ -147,6 +147,27 @@ render = function () {
 function wrapAct(fn) { const prev = act; act = async function (a, d = {}) { return fn(a, d, () => prev(a, d)); }; }
 let holdBalance = false; // cash out ticks the header balance itself
 
+// While a screen change plays, the browser sends taps to the page instead of what you touched.
+// A tap then ends the screen change early and goes through to whatever is under your finger.
+if (document.startViewTransition) {
+  const start = document.startViewTransition.bind(document);
+  let running = null;
+  document.startViewTransition = (cb) => {
+    const t = start(cb);
+    running = t;
+    t.finished.finally(() => { if (running === t) running = null; });
+    return t;
+  };
+  document.addEventListener('click', (e) => {
+    if (!running || !e.isTrusted) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const t = running, x = e.clientX, y = e.clientY;
+    t.skipTransition();
+    t.finished.finally(() => requestAnimationFrame(() => { const el = document.elementFromPoint(x, y); if (el) el.click(); }));
+  }, true);
+}
+
 // Screens open in a circle from the spot you tapped (see style.css).
 document.addEventListener('pointerdown', (e) => {
   document.documentElement.style.setProperty('--tx', `${e.clientX}px`);
@@ -166,13 +187,14 @@ wrapAct(async (a, d, go) => {
     if (r.name !== 'markets' || $('.screen.welcome') || !me()) return;
     if (!arrived && ui.tab === lastTab) return;
     lastTab = ui.tab;
-    $$('.list > .card').forEach((c, i) => {
+    // Every card swings in at once. No fade, so cards never look grayed out over the red, and taps work throughout.
+    $$('.list > .card').forEach((c) => {
       c.style.transformOrigin = '50% 0';
-      A(c, [{ opacity: 0, transform: 'translateY(-26px) rotate(-2.5deg)' }, { opacity: 1, transform: 'translateY(0) rotate(1.4deg)', offset: 0.5 }, { transform: 'rotate(-.6deg)', offset: 0.78 }, { transform: 'none' }], { duration: 780, delay: i * 70, easing: 'ease-out' });
+      A(c, [{ transform: 'translateY(-26px) rotate(-2.5deg)' }, { transform: 'translateY(0) rotate(1.4deg)', offset: 0.5 }, { transform: 'rotate(-.6deg)', offset: 0.78 }, { transform: 'none' }], { duration: 780, easing: 'ease-out', fill: 'none' });
       $$('.orn', c).forEach((o, j) => {
         o.style.transformOrigin = '50% -8px';
         const amp = 15 - j * 2.5, steps = [0, 1, -0.78, 0.55, -0.34, 0.17, -0.06, 0];
-        A(o, steps.map((k) => ({ transform: `rotate(${k * amp}deg)`, easing: 'ease-in-out' })), { duration: 1560 - j * 110, delay: i * 70 + 220 + j * 110, easing: 'linear', fill: 'none' });
+        A(o, steps.map((k) => ({ transform: `rotate(${k * amp}deg)`, easing: 'ease-in-out' })), { duration: 1560 - j * 80, delay: 220 + j * 80, easing: 'linear', fill: 'none' });
       });
     });
   });
