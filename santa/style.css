@@ -424,6 +424,8 @@ html[data-vt=fwd]::view-transition-new(root), html[data-vt=back]::view-transitio
 .fi .fa { display: inline-flex; align-items: center; gap: 3px; font: 400 24px/1 var(--display); }
 .fi .fa.up { color: var(--gold); }
 .fi .fa.down { color: #FFB0BC; }
+.fi.void .fm s { text-decoration-thickness: 2px; text-decoration-color: rgba(255,246,230,.8); opacity: .75; }
+.fi.void .fa { color: var(--mint); }
 .fi .fa.even, .fi .fa.bet { color: var(--cream); opacity: .8; }
 .fi.new .fm::before { content: "NEW"; margin-right: 6px; padding: 0 4px; border-radius: 4px; background: var(--gold); color: var(--red-dark); font: 400 13px/1.3 var(--display); vertical-align: 1px; }
 

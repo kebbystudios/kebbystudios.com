@@ -73,6 +73,17 @@ function position(eid, pid, t = now()) {
 }
 // Before an event starts anyone can sell back at full price. After the start,
 // only events with cash out allowed can be sold, at the pro-rated value.
+// Before an event starts, selling back returns everything you put in, so it is called a refund.
+// Cash out only means selling back after the start, while the value is dropping.
+const isRefundTime = (e, t = now()) => ['upcoming', 'unscheduled'].includes(phase(e, t));
+const exitWord = (e, t = now()) => (isRefundTime(e, t) ? 'refund' : 'cash out');
+// A bet that came back in full: refunded at settle or invalidation, or sold back before its event started.
+function fullRefund(b) {
+  if (b.state === 'refunded') return true;
+  if (b.state !== 'cashed_out') return false;
+  const e = S.events.find((x) => x.id === b.event_id), st = e && times(e).start;
+  return (b.returned || 0) >= b.stake || (e && (st === null || new Date(b.settled_at).getTime() <= st));
+}
 function canCashOut(e, t = now()) {
   if (e.status !== 'open') return false;
   const ph = phase(e, t);
@@ -282,7 +293,7 @@ function viewMarkets() {
     const pos = position(e.id, pid, t);
     const settled = e.status === 'resolved' || e.status === 'cancelled';
     const myLine = pos
-      ? `You: ${fmt(pos.stake)} on ${sideName(pos.side)} · ${canCashOut(e, t) ? `cash out <span data-exit="${e.id}">${fmt(pos.exit)}</span>` : 'locked till settled'}`
+      ? `You: ${fmt(pos.stake)} on ${sideName(pos.side)} · ${canCashOut(e, t) ? `${exitWord(e, t)} <span data-exit="${e.id}">${fmt(pos.exit)}</span>` : 'locked till settled'}`
       : settled ? settledLine(e.id, pid) : '';
     const right = settled
       ? `<div class="orn ${e.outcome ? 'yes' : 'no'}" aria-hidden="true">${e.status === 'cancelled' ? 'VOID' : e.outcome ? 'YES' : 'NO'}</div>`
@@ -421,7 +432,7 @@ function results(e) {
   const by = new Map();
   for (const b of S.bets.filter((x) => x.event_id === e.id)) {
     const r = by.get(b.player_id) || { side: b.side, stake: 0, back: 0, states: new Set() };
-    r.stake += b.stake; r.back += b.returned || 0; r.states.add(b.state); by.set(b.player_id, r);
+    r.stake += b.stake; r.back += b.returned || 0; r.states.add(fullRefund(b) ? 'refunded' : b.state); by.set(b.player_id, r);
   }
   if (!by.size) return '<div class="results empty-r">Nobody bet on this one.</div>';
   const label = (st) => st.has('won') ? 'Won' : st.has('lost') ? 'Lost' : st.has('refunded') ? 'Refunded' : st.has('cashed_out') ? 'Cashed out' : 'Open';
@@ -476,7 +487,7 @@ function viewEvent(id) {
       </div>`}
       ${cap < lo ? '' : `<div class="preview" id="preview">${previewText(e, side, ui.amt[id] ?? '')}</div>`}
       <button class="btn gold full" style="margin-top: 12px" data-act="bet" data-id="${id}" ${side === undefined || !ui.amt[id] ? 'disabled' : ''}>${pos ? 'ADD TO MY BET' : 'PLACE BET'}</button>
-      <div class="note">Locked in once placed. ${e.cash_out ? 'Cash out for your full stake before it starts. After that, the value drops to 0 by the end.' : '<b style="color: var(--gold)">No cash out once it starts.</b> Before then you can sell back for what you paid.'} Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
+      <div class="note">Locked in once placed. ${e.cash_out ? 'Refund your full stake any time before it starts. After that, you can cash out, but the value drops to 0 by the end.' : '<b style="color: var(--gold)">No cash out once it starts.</b> Before then you can refund your full stake.'} Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
     </section>`;
   } else if (open && pos) {
     betBox = `<div class="note" style="margin-top: 10px">You’re at the ${fmt(s.max_bet)}-coin max for this event.</div>`;
@@ -491,12 +502,13 @@ function viewEvent(id) {
     </section>`;
   } else if (pos) {
     const share = pos.stake ? Math.round((pos.exit / pos.stake) * 100) : 0;
-    const closesNote = !e.cash_out ? `<div class="note" style="color: #6A3A42">Full price until it starts. No cash out after that.</div>` : '';
+    const refund = isRefundTime(e, t);
+    const closesNote = refund ? `<div class="note" style="color: #6A3A42">Full refund until it starts. ${e.cash_out ? 'After that, cash out drops toward 0.' : 'No cash out after that.'}</div>` : '';
     posBox = `<section class="card tin cream pos" style="margin-top: 12px">
       <div><div style="font-size: 13px; font-weight: 600; color: #6A3A42">Your ${fmt(pos.stake)} on ${sideName(pos.side)} · pays ${fmt(pos.pays)} if ${sideName(pos.side)}</div>
-        <div style="font: 400 54px/0.9 var(--display); color: var(--green)"><span data-exit="${id}">${fmt(pos.exit)}</span> <span style="font-size: 22px; color: var(--ink)">TO CASH OUT</span></div>
+        <div style="font: 400 54px/0.9 var(--display); color: var(--green)"><span data-exit="${id}">${fmt(pos.exit)}</span> <span style="font-size: 22px; color: var(--ink)">${refund ? 'TO REFUND' : 'TO CASH OUT'}</span></div>
         <div class="bar"><div data-exitbar="${id}" style="width: ${share}%"></div></div>${closesNote}</div>
-      <button class="orn yes" style="width: 78px; height: 78px; font-size: 21px" data-act="cashout" data-id="${id}">CASH<br>OUT</button>
+      <button class="orn yes" style="width: 78px; height: 78px; font-size: 21px" data-act="cashout" data-id="${id}">${refund ? 'REFUND' : 'CASH<br>OUT'}</button>
     </section>`;
   }
 
@@ -719,7 +731,7 @@ function viewCoins() {
   const rows = mine.map((b) => {
     const e = S.events.find((x) => x.id === b.event_id) || { title: 'Deleted event' };
     const d = b.state === 'active' ? null : (b.returned || 0) - b.stake;
-    const label = { active: 'Open', won: 'Won', lost: 'Lost', refunded: 'Refunded', cashed_out: 'Cashed out' }[b.state];
+    const label = fullRefund(b) ? 'Refunded' : { active: 'Open', won: 'Won', lost: 'Lost', refunded: 'Refunded', cashed_out: 'Cashed out' }[b.state];
     const when = new Date(b.settled_at || b.placed_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     return `<a class="hist" href="#/e/${b.event_id}"><div><div class="d">${when} · ${label} · ${fmt(b.stake)} on ${sideName(b.side)} at ${odds(b.odds)}</div><div class="tt">${esc(e.title)}</div></div>
       <span class="amt ${d === null ? '' : d > 0 ? 'up' : d < 0 ? 'down' : 'even'}">${d === null ? fmt(b.stake) : (d > 0 ? '+' : d < 0 ? '−' : '±') + fmt(Math.abs(d))}</span></a>`;
@@ -825,6 +837,8 @@ function feed() {
   for (const b of S.bets) {
     const p = S.players.find((x) => x.id === b.player_id), e = S.events.find((x) => x.id === b.event_id);
     if (!p || !e) continue;
+    // A bet that came back in full is shown crossed out with no coin change, not as a second line.
+    if (fullRefund(b)) { items.push({ k: `p${b.id}`, t: new Date(b.placed_at).getTime(), p, e, b, kind: 'void' }); continue; }
     items.push({ k: `p${b.id}`, t: new Date(b.placed_at).getTime(), p, e, b, kind: 'bet' });
     if (b.state !== 'active' && b.settled_at) items.push({ k: `s${b.id}`, t: new Date(b.settled_at).getTime(), p, e, b, kind: b.state });
   }
@@ -835,6 +849,7 @@ function feed() {
     const { b } = it, net = (b.returned || 0) - b.stake;
     const [verb, amt, cls] = {
       bet: [`bet ${fmt(b.stake)} on ${side(b)}`, fmt(b.stake), 'bet'],
+      void: [`<s>bet ${fmt(b.stake)} on ${side(b)}</s>`, '0', 'even'],
       won: [`won on ${side(b)}`, `+${fmt(net)}`, 'up'],
       lost: [`lost on ${side(b)}`, `−${fmt(b.stake)}`, 'down'],
       cashed_out: ['cashed out', `${net < 0 ? '−' : '+'}${fmt(Math.abs(net))}`, net < 0 ? 'down' : 'up'],
@@ -843,7 +858,7 @@ function feed() {
     const fresh = ui.seenFeed && it.t > ui.seenFeed;
     return `<a class="fi ${it.kind}${fresh ? ' new' : ''}${it.p.id === meId() ? ' me' : ''}" data-k="${it.k}" href="#/e/${it.e.id}">
       <span class="av">${esc(it.p.name[0])}</span>
-      <span class="fx"><span class="fm"><b>${esc(it.p.name)}</b> ${verb}</span><span class="fs">${ago(it.t)} · ${esc(it.e.title)}</span></span>
+      <span class="fx"><span class="fm"><b>${esc(it.p.name)}</b> ${verb}</span><span class="fs">${ago(it.t)}${it.kind === 'void' ? ' · refunded' : ''} · ${esc(it.e.title)}</span></span>
       <span class="fa ${cls}">${amt}${coin(14)}</span></a>`;
   });
   return `<section class="card tin feed" style="margin-top: 12px; padding: 12px 12px 4px"><h2 class="sec">WINS &amp; LOSSES</h2><div class="fl-list">${rows.join('')}</div></section>`;
@@ -942,7 +957,7 @@ function settleBody(st) {
     <div class="slist">${rows || `<div class="note" style="padding: 8px 0">No bets in the last ${RECENT_MIN} minutes.</div>`}</div>
     <p class="note" style="margin: 8px 0 14px">${nRefund} of ${total} open bet${total === 1 ? '' : 's'} will be refunded. Bets from the last ${RECENT_MIN} minutes are listed.</p>`;
 }
-function focusModalInput() { setTimeout(() => { const el = document.getElementById('modal-in'); el && el.focus(); }, 30); }
+function focusModalInput() { setTimeout(() => { const el = document.getElementById('modal-in'); el && el.focus({ preventScroll: true }); }, 30); }
 function confirmSheet(title, html, ok, fn, input) { ui.modal = { title, html, ok, fn, input }; render(); if (input) focusModalInput(); }
 
 /* ------------------------------------------------------------ render */
@@ -1209,6 +1224,12 @@ async function act(a, d = {}) {
     case 'cashout': {
       const pos = position(id, meId());
       if (!pos) return;
+      const e = S.events.find((x) => x.id === id);
+      if (e && isRefundTime(e)) {
+        confirmSheet(`Refund your ${fmt(pos.stake)}?`, `It hasn’t started yet, so you get all <b>${fmt(pos.exit)}</b> back and give up the chance at ${fmt(pos.pays)}.`, 'REFUND', () =>
+          rpc('cash_out', { p_player: meId(), p_event: id }, (v) => `Refunded ${fmt(v)} coins.`));
+        break;
+      }
       confirmSheet(`Cash out for ${fmt(pos.exit)}?`, `You put in ${fmt(pos.stake)}. You’ll get <b>${fmt(pos.exit)}</b> back now and give up the chance at ${fmt(pos.pays)}.`, 'CASH OUT', () =>
         rpc('cash_out', { p_player: meId(), p_event: id }, (v) => `Cashed out ${fmt(v)} coins.`));
       break;

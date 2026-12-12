@@ -321,6 +321,59 @@ wrapAct(async (a, d, go) => {
   app.addEventListener('input', (ev) => { if (ev.target.matches('input.cs')) play(); });
 }
 
+/* Stockings: a stocking's anchor is the top of its leg, right under its hook. Growing and shrinking
+   happen around that point, so the stocking never drifts sideways or snaps at the end. */
+const legFrac = (svg) => (/^-5\b/.test(svg.getAttribute('viewBox') || '') ? 0.5 : 16.5 / 48.5); // tiny stocking : full one
+// The leg is the stocking's main body: the tiny stocking's leg is 21 of its 45 units wide, a full one's 32 of 48.5.
+const legPart = (svg) => (legFrac(svg) === 0.5 ? 21 / 45 : 32 / 48.5);
+function sockBox(svg) { const r = svg.getBoundingClientRect(); return { x: r.left + r.width * legFrac(svg), y: r.top, w: r.width * legPart(svg), h: r.height }; }
+const sockTf = (s) => `translate(${s.x}px, ${s.y}px) scale(${s.sx}, ${s.sy})`;
+const lerpSt = (a, b, p) => ({ x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p, sx: a.sx + (b.sx - a.sx) * p, sy: a.sy + (b.sy - a.sy) * p });
+const SAME = { x: 0, y: 0, sx: 1, sy: 1 };
+// The transform that makes a stocking whose natural box is `to` line up with box `from`, leg on leg.
+const sockFrom = (from, to) => ({ x: from.x - to.x, y: from.y - to.y, sx: from.w / to.w, sy: from.h / to.h });
+// Moves a stocking smoothly from wherever it is right now to state `st`.
+function sockTo(svg, st, dur = 260) {
+  svg.style.transformOrigin = `${legFrac(svg) * 100}% 0`;
+  const cur = getComputedStyle(svg).transform, m = cur && cur !== 'none' ? new DOMMatrix(cur) : null;
+  const from = m ? { x: m.e, y: m.f, sx: m.a, sy: m.d } : SAME;
+  if (svg._an) svg._an.cancel();
+  svg.style.transform = sockTf(st);
+  svg._an = dur ? svg.animate([{ transform: sockTf(from) }, { transform: sockTf(st) }], { duration: dur, easing: 'cubic-bezier(.3,.7,.4,1)' }) : null;
+}
+// Where every stocking on the mantel is, relative to the mantel, plus the mantel itself.
+function snapMantel() {
+  const m = $('.mantel');
+  if (!m) return null;
+  const mr = m.getBoundingClientRect(), stk = new Map();
+  $$('.stk', m).forEach((x) => {
+    const r = x.getBoundingClientRect(), svg = $('.sock', x), b = svg && sockBox(svg);
+    stk.set(x.dataset.stk, { left: r.left - mr.left, top: r.top - mr.top, width: r.width, html: x.innerHTML, sock: b && { x: b.x - mr.left, y: b.y - mr.top, w: b.w, h: b.h } });
+  });
+  return { top: mr.top, height: mr.height, stk };
+}
+// After a redraw: keep the mantel where it was on screen (no jump), and hold each stocking at its old spot.
+function holdMantel(snap) {
+  const m = $('.mantel');
+  if (!m || !snap) return null;
+  const dy = m.getBoundingClientRect().top - snap.top;
+  if (Math.abs(dy) > 0.5) window.scrollBy({ top: dy, behavior: 'instant' });
+  const mr = m.getBoundingClientRect(), stks = $$('.stk', m);
+  stks.forEach((x) => { const o = snap.stk.get(x.dataset.stk); if (!o) return; const r = x.getBoundingClientRect(); const dx = o.left - (r.left - mr.left); if (Math.abs(dx) > 0.5) x.style.transform = `translateX(${dx}px)`; });
+  return { m, stks };
+}
+// Everyone slides from their held spot to their new one.
+function releaseMantel(stks) {
+  stks.forEach((x) => { const from = x.style.transform; x.style.transform = ''; if (from) A(x, [{ transform: from }, { transform: 'none' }], { duration: 700, easing: 'cubic-bezier(.65,0,.35,1)' }); });
+}
+const wiggle = (el, delay = 0) => A(el, [{ rotate: '0deg' }, { rotate: '-7deg' }, { rotate: '5deg' }, { rotate: '-2.5deg' }, { rotate: '1deg' }, { rotate: '0deg' }], { duration: 760, delay, easing: 'ease-in-out', fill: 'none' });
+// Smooth scroll so the mantel is fully on screen, only if it is not already.
+async function showMantel(m) {
+  const box = m.getBoundingClientRect();
+  if (box.top < 60 || box.bottom > innerHeight - 90) { m.scrollIntoView({ block: 'center', behavior: 'smooth' }); await scrolled(); }
+}
+let preBet = null; // the mantel just before a bet is sent
+
 /* Placing a bet: your wallet drops in, pays coins into your stocking, and counts down. */
 {
   let stake = 0;
@@ -330,56 +383,58 @@ wrapAct(async (a, d, go) => {
   });
   celebrate = async function (pid, oldH, oldMH) {
     const release = holdRenders(); // live updates wait, so the stocking stays put while coins fly into it
-    try { await placeBet(pid, oldH, oldMH); } finally { release(); }
+    try { await placeBet(pid); } finally { release(); }
   };
-  async function placeBet(pid, oldH, oldMH) {
-    // Everything is looked up fresh when used, in case the page was redrawn in between.
+  async function placeBet(pid) {
+    const snap = preBet; preBet = null;
     const stkOf = () => $(`.stk[data-stk="${pid}"]`);
-    const sockOf = () => { const k = stkOf(); return k && $('.sock', k); };
-    const stk = stkOf(), svg = sockOf();
-    if (!svg) return;
+    const stk = stkOf(), svg = stk && $('.sock', stk);
+    if (!svg || RM) return;
     const side = ui.side[route().id];
-    const m = stk.closest('.mantel');
+    const held = holdMantel(snap); // no jump: the mantel stays put on screen and the stockings hold their spots
+    const m = held ? held.m : stk.closest('.mantel');
     const lab = $('.lab', stk), cuff = $('.cuff', stk), labT = textNode(lab);
     const total = labT ? numOf({ textContent: labT.nodeValue }) : stake, before = Math.max(0, total - stake);
-    const newH = svg.getBoundingClientRect().height, grow = oldH && Math.abs(oldH - newH) > 1 ? oldH / newH : 0;
-    if (RM) return;
-    if (grow) svg.style.transform = `scale(${grow})`;
-    // The tally under the stocking starts at what was in it before; a new stocking's name tag pops in after.
+    // Your stocking starts at its old size and spot (a tiny one if this is your first bet here).
+    const old = snap && snap.stk.get(pid), mr = m.getBoundingClientRect();
+    const start = old && old.sock ? sockFrom({ x: old.sock.x + mr.left, y: old.sock.y + mr.top, w: old.sock.w, h: old.sock.h }, sockBox(svg)) : SAME;
+    sockTo(svg, start, 0);
     if (labT) labT.nodeValue = fmt(before);
     if (!before && cuff) cuff.style.opacity = 0;
-    const box = m.getBoundingClientRect();
-    if (box.top < 60 || box.bottom > innerHeight - 90) { m.scrollIntoView({ block: 'center', behavior: 'smooth' }); await scrolled(); }
-    const newMH = m.getBoundingClientRect().height;
-    const mouth = () => { const s2 = sockOf(); if (!s2) return null; const r = s2.getBoundingClientRect(); return [r.left + r.width * (16.5 / 48.5), r.top + 6]; };
+    const oldMH = snap ? snap.height : 0;
+    await showMantel(m);
     const bal = me().coins, w = wallet(bal + stake), wT = textNode($('span', w));
     A(w, [{ transform: 'translate(-50%, -70px)' }, { transform: 'translate(-50%, 0)' }], { duration: 420, fill: 'both' });
     await sleep(380);
-    // Coins leave your wallet one at a time; each one that lands adds to the stocking's tally.
-    const wcoin = $('.coin', w), N = Math.max(1, Math.min(8, stake));
+    // Coins leave your wallet one at a time. Each one that lands adds to the tally and the stocking grows a step.
+    const wcoin = $('.coin', w), N = Math.max(1, Math.min(8, stake)), GAP = 110, FLY = 620;
+    const newMH = m.getBoundingClientRect().height;
+    if (oldMH && Math.abs(oldMH - newMH) > 1) m.animate([{ height: `${oldMH}px` }, { height: `${newMH}px` }], { duration: FLY + GAP * (N - 1), delay: FLY * 0.6, easing: 'ease-in-out', fill: 'backwards' });
+    const mouth = () => { const s2 = $('.sock', stkOf() || stk); if (!s2) return null; const b2 = sockBox(s2); return [b2.x, b2.y + 4]; };
     const flights = [];
     for (let i = 0; i < N; i++) {
       const share = (k) => Math.round((stake * k) / N);
-      window.setTimeout(() => { if (wT) wT.nodeValue = fmt(bal + stake - share(i + 1)); }, i * 110);
-      flights.push(flyCoin(wcoin, mouth, { delay: i * 110, dur: 620, lift: 40, spin: 360, end: 0.55 }).then(() => {
-        const k2 = stkOf(), l2 = k2 && $('.lab', k2), t2 = textNode(l2);
+      window.setTimeout(() => { if (wT) wT.nodeValue = fmt(bal + stake - share(i + 1)); }, i * GAP);
+      flights.push(flyCoin(wcoin, mouth, { delay: i * GAP, dur: FLY, lift: 40, spin: 360, end: 0.55 }).then(() => {
+        const k2 = stkOf(), s2 = k2 && $('.sock', k2), l2 = k2 && $('.lab', k2), t2 = textNode(l2);
         if (t2) t2.nodeValue = fmt(before + share(i + 1));
-        if (l2) l2.animate([{ transform: 'scale(1.35)' }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
-        const s2 = sockOf();
-        if (s2) s2.animate([{ translate: '0 0' }, { translate: '0 3px' }, { translate: '0 0' }], { duration: 180, easing: 'ease-out' });
+        if (l2) l2.animate([{ scale: '1.35' }, { scale: '1' }], { duration: 220, easing: 'ease-out' });
+        if (s2) sockTo(s2, lerpSt(start, SAME, (i + 1) / N), 280);
       }));
     }
     await Promise.all(flights);
-    // Full: the stocking grows into its new size and swings, and the shelf total catches up.
-    const k3 = stkOf() || stk, s3 = sockOf() || svg;
-    if (oldMH && Math.abs(oldMH - newMH) > 1) m.animate([{ height: `${oldMH}px` }, { height: `${newMH}px` }], { duration: 650, easing: OUT, fill: 'backwards' });
-    if (grow) { const g = s3.animate([{ transform: `scale(${grow})` }, { transform: 'scale(1)' }], { duration: 650, easing: OUT, fill: 'forwards' }); g.onfinish = () => { s3.style.transform = ''; g.cancel(); }; }
+    await sleep(200);
+    // Full: it wiggles on its hook, a new stocking's name tag pops on, everyone slides to their new spots,
+    // and the shelf total catches up.
+    const k3 = stkOf() || stk;
+    wiggle(k3);
     const c3 = $('.cuff', k3);
-    if (c3 && c3.style.opacity === '0') { c3.style.opacity = ''; A(c3, [{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'none' }], { duration: 380, delay: 120, easing: BACK }); }
-    A(k3, [{ transform: 'rotate(0)' }, { transform: 'rotate(-7deg)' }, { transform: 'rotate(5deg)' }, { transform: 'rotate(-2deg)' }, { transform: 'none' }], { duration: 700, delay: 100, easing: 'ease-out' });
+    if (c3 && c3.style.opacity === '0') { c3.style.opacity = ''; A(c3, [{ opacity: 0, scale: '.6' }, { opacity: 1, scale: '1' }], { duration: 380, delay: 80, easing: BACK }); }
+    if (held) releaseMantel(held.stks);
     const span = $(side ? '.mantel .shelf .y' : '.mantel .shelf .n'), t = textNode(span);
     if (t) { const to = numOf({ textContent: t.nodeValue }); count(t, Math.max(0, to - stake), to, 700, (n) => (side ? `YES ${fmt(n)}` : `${fmt(n)} NO`)); }
-    await sleep(1000);
+    await sleep(900);
+    const s4 = $('.sock', k3); if (s4) { if (s4._an) s4._an.cancel(); s4.style.transform = ''; }
     walletAway(w);
   }
 }
@@ -413,7 +468,7 @@ function openTicket(c) {
     if (!RM) scrim.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 320, fill: 'forwards' });
     if (!RM) await box.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(70px)' }], { duration: 340, easing: 'ease-in', fill: 'forwards' }).finished;
     root.remove();
-    if (ok) c.fn();
+    if (ok) { preBet = snapMantel(); c.fn(); }
   };
   const onKey = (ev) => { if (ev.key === 'Escape') close(false); };
   document.addEventListener('keydown', onKey);
@@ -461,56 +516,72 @@ onRender(({ arrived, route: r }) => {
   const baseRpc = rpc;
   rpc = async function (fn, args, okMsg) {
     if (fn !== 'cash_out' || RM) return baseRpc(fn, args, okMsg);
-    const bal0 = me().coins;
-    const myStk = $(`.stk[data-stk="${meId()}"]`), stkHTML = myStk && myStk.innerHTML;
-    const m0 = $('.mantel'), m0r = m0 && m0.getBoundingClientRect(), oldRel = new Map();
-    $$('.mantel .stk').forEach((x) => { const r = x.getBoundingClientRect(); oldRel.set(x.dataset.stk, { left: r.left - m0r.left, top: r.top - m0r.top, width: r.width }); });
+    const bal0 = me().coins, snap = snapMantel();
     holdBalance = true;
     const res = await baseRpc(fn, args, okMsg);
-    const m = $('.mantel'), mine = m && $(`.stk[data-stk="${meId()}"]`, m), o = oldRel.get(meId());
-    if (!res || !stkHTML || !mine || !o) { holdBalance = false; return res; }
+    const o = snap && snap.stk.get(meId()), mine = $(`.stk[data-stk="${meId()}"]`);
+    if (!res || !o || !o.sock || !mine) { holdBalance = false; return res; }
     const release = holdRenders(); // live updates wait, so the stockings stay put
-    try { return await emptyInto(res, m, mine, o, stkHTML, oldRel, bal0); } finally { release(); }
+    try { return await emptyInto(res, snap, o, bal0); } finally { holdBalance = false; release(); }
   };
-  async function emptyInto(res, m, mine, o, stkHTML, oldRel, bal0) {
-    // 1. Hold every stocking where it was, with yours still full.
-    const mr = m.getBoundingClientRect(), stks = $$('.stk', m);
-    stks.forEach((x) => { const p = oldRel.get(x.dataset.stk); if (!p) return; const r = x.getBoundingClientRect(); x.style.transform = `translateX(${p.left - (r.left - mr.left)}px)`; });
+  async function emptyInto(res, snap, o, bal0) {
+    // 1. No jump: the mantel stays put on screen and every stocking holds its old spot.
+    //    A copy of your full stocking hangs over your new tiny one.
+    const held = holdMantel(snap), m = held.m, mine = $(`.stk[data-stk="${meId()}"]`, m);
     mine.style.opacity = 0;
     const ghost = document.createElement('div');
     ghost.className = 'stk fx-ghost';
-    ghost.innerHTML = stkHTML;
-    Object.assign(ghost.style, { position: 'absolute', left: `${o.left}px`, top: `${o.top}px`, width: `${o.width}px`, zIndex: 3, transformOrigin: '50% 0' });
+    ghost.innerHTML = o.html;
+    Object.assign(ghost.style, { position: 'absolute', left: `${o.left}px`, top: `${o.top}px`, width: `${o.width}px`, zIndex: 3 });
     m.appendChild(ghost);
-    m.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const gsock = $('.sock', ghost), glab = $('.lab', ghost), gT = textNode(glab), had = gT ? numOf({ textContent: gT.nodeValue }) : 0;
+    const newMH = m.getBoundingClientRect().height;
+    if (Math.abs(snap.height - newMH) > 1) m.style.height = `${snap.height}px`;
     const hbt = textNode($('.top .bal'));
     if (hbt) hbt.nodeValue = fmt(bal0);
-    await Promise.all([scrolled(), sleep(400)]);
-    // 2. Your wallet drops down; the stocking shakes and its coins fly into the wallet.
-    const w = wallet(bal0);
+    await showMantel(m);
+    // 2. Your wallet drops down and the stocking gives a shake.
+    const w = wallet(bal0), wT = textNode($('span', w)), bal1 = me().coins;
     w.animate([{ transform: 'translate(-50%, -80px)' }, { transform: 'translate(-50%, 6px)', offset: 0.7 }, { transform: 'translate(-50%, 0)' }], { duration: 460, easing: 'ease-out', fill: 'both' });
-    await ghost.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(-8deg)' }, { transform: 'rotate(7deg)' }, { transform: 'rotate(-5deg)' }, { transform: 'rotate(3deg)' }, { transform: 'none' }], { duration: 520 }).finished;
-    const gsock = $('.sock', ghost) || ghost, N = 8, bal1 = me().coins;
-    const gs = () => { if (!gsock.isConnected) return null; const c = center(gsock); return [c[0], c[1] - 10]; };
-    for (let i = 0; i < N; i++) flyCoin(gs, $('.coin', w), { delay: i * 70, dur: 600, lift: 80, spin: 540, size: 20, end: 0.7 });
+    await A(ghost, [{ rotate: '0deg' }, { rotate: '-8deg' }, { rotate: '7deg' }, { rotate: '-5deg' }, { rotate: '3deg' }, { rotate: '0deg' }], { duration: 520, fill: 'none' }).finished;
+    // 3. Coins fly out into your wallet one at a time; with each one the stocking shrinks a step toward
+    //    your tiny stocking, its tally counts down, and your wallet counts up.
+    const end = sockFrom(sockBox($('.sock', mine)), sockBox(gsock));
+    const N = 8, GAP = 90, FLY = 600, got = bal1 - bal0;
+    const mouth = () => { if (!gsock.isConnected) return null; const b = sockBox(gsock); return [b.x, b.y + 6]; };
+    if (Math.abs(snap.height - newMH) > 1) { m.style.height = ''; m.animate([{ height: `${snap.height}px` }, { height: `${newMH}px` }], { duration: GAP * N + 300, easing: 'ease-in-out' }); }
+    const flights = [];
+    for (let i = 0; i < N; i++) {
+      const p = (i + 1) / N;
+      later(() => {
+        sockTo(gsock, lerpSt(SAME, end, p), 260);
+        if (gT) gT.nodeValue = fmt(Math.round(had * (1 - p)));
+      }, i * GAP);
+      flights.push(flyCoin(mouth, $('.coin', w), { delay: i * GAP, dur: FLY, lift: 80, spin: 540, size: 20, end: 0.7 }).then(() => {
+        const v = bal0 + Math.round(got * p);
+        if (wT) wT.nodeValue = fmt(v);
+        if (hbt && hbt.isConnected) hbt.nodeValue = fmt(v);
+        w.animate([{ scale: '1.08' }, { scale: '1' }], { duration: 160 });
+      }));
+    }
+    ghost.querySelectorAll('.cuff').forEach((x) => x.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 300, delay: GAP * (N - 2), fill: 'forwards' }));
+    if (glab) glab.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, delay: GAP * N, fill: 'forwards' });
+    // 4. As it reaches tiny size, the copy fades into your real tiny stocking in the same spot.
     later(() => {
-      count(textNode($('span', w)), bal0, bal1, N * 70 + 200);
-      if (hbt && hbt.isConnected) { count(hbt, bal0, bal1, N * 70 + 200); spinBalanceCoin(true); }
-      A(w, [{ transform: 'translate(-50%, 0) scale(1.08)' }, { transform: 'translate(-50%, 0)' }], { duration: 200, iterations: 3 });
-    }, 520);
-    // 3. The stocking empties in place down to the tiny one.
-    const sock = $('.sock', ghost);
-    if (sock) sock.animate([{ transform: 'none' }, { transform: 'scale(.3, .22)' }], { duration: 700, delay: 200, easing: 'cubic-bezier(.6,0,.4,1)', fill: 'forwards' });
-    ghost.querySelectorAll('.lab, .cuff').forEach((x) => x.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 300, delay: 200, fill: 'forwards' }));
-    await sleep(950);
+      gsock.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, fill: 'forwards' });
+      mine.style.opacity = '';
+      mine.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260 });
+    }, GAP * (N - 1) + 120);
+    await Promise.all(flights);
+    spinBalanceCoin(true);
+    await sleep(160);
     ghost.remove();
-    mine.style.opacity = '';
-    A(mine, [{ opacity: 0.3 }, { opacity: 1 }], { duration: 150 });
-    await sleep(250);
-    // 4. The tiny stocking slides to its new spot and everyone else shuffles over.
-    stks.forEach((x) => { const from = x.style.transform; x.style.transform = ''; if (from) A(x, [{ transform: from }, { transform: 'none' }], { duration: 760, easing: 'cubic-bezier(.65,0,.35,1)' }); });
+    // It wiggles on its hook, then everyone slides to their new spots.
+    wiggle(mine);
+    await sleep(300);
+    releaseMantel(held.stks);
     holdBalance = false;
-    await sleep(1100);
+    await sleep(1000);
     walletAway(w);
     return res;
   }
