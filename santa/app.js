@@ -214,7 +214,7 @@ function route() {
 function header() {
   const p = me();
   return `<div class="top"><div class="brand">SANTA MARKET</div>
-    <button class="chip" data-act="switch" aria-label="Switch player"><span class="av">${esc(p.name[0])}</span>${esc(p.name)} · ${fmt(p.coins)} ${coin(15)}</button></div>`;
+    <button class="chip" data-act="switch" aria-label="Switch player"><span class="av">${esc(p.name[0])}</span>${esc(p.name)} · <span class="bal">${fmt(p.coins)}</span> ${coin(15)}</button></div>`;
 }
 
 function nav(active) {
@@ -289,7 +289,7 @@ function viewMarkets() {
       : `<div class="orns">
           <a class="orn yes" href="#/e/${e.id}" data-act="preside" data-id="${e.id}" data-side="1">YES<small>${pct(e.yes_prob)}</small>${odds(e.yes_odds)}</a>
           <a class="orn no" href="#/e/${e.id}" data-act="preside" data-id="${e.id}" data-side="0">NO<small>${pct(100 - e.yes_prob)}</small>${odds(e.no_odds)}</a></div>`;
-    return `<div class="card tin ev ${settled ? 'settled' : ''} ${phase(e, t) === 'live' ? 'live-card' : ''}">
+    return `<div data-eid="${e.id}" class="card tin ev ${settled ? 'settled' : ''} ${phase(e, t) === 'live' ? 'live-card' : ''}">
       <a href="#/e/${e.id}" style="text-decoration: none; color: inherit">
         <div class="when ${st.cls}" data-status="${e.id}">${esc(st.text)}</div>
         <div class="t">${esc(e.title)}</div>
@@ -505,7 +505,7 @@ function viewEvent(id) {
 
   return `<div class="screen">
     <div class="top"><a href="#/" class="chip" style="padding: 0 12px 0 6px; text-decoration: none; color: var(--cream)" aria-label="Back to markets">${icon('back', 20, 2.4)} Markets</a>
-      <span class="chip" style="border-color: transparent"><span class="av">${esc(pl.name[0])}</span>${fmt(pl.coins)} ${coin(15)}</span></div>
+      <span class="chip" style="border-color: transparent"><span class="av">${esc(pl.name[0])}</span><span class="bal">${fmt(pl.coins)}</span> ${coin(15)}</span></div>
     <div class="when ${st.cls}" style="margin-top: 14px; font: 400 24px/1 var(--display); color: var(--gold)" data-status="${id}">${esc(st.text)}</div>
     <h1 class="q">${esc(e.title)}</h1>
     ${e.status === 'resolved' || e.status === 'cancelled' ? `<div class="card tin" style="text-align: center; font: 400 34px/1.1 var(--display)">${e.status === 'cancelled' ? 'INVALIDATED · ALL BETS REFUNDED' : `IT WAS ${e.outcome ? 'YES' : 'NO'}`}</div>` : `<div class="oddsrow">${sideBtn(true)}${sideBtn(false)}</div>
@@ -750,16 +750,103 @@ function viewCoins() {
   </div>${nav('coins')}`;
 }
 
+// Welcome back: your bets that settled since you last opened the app.
+function newResults() {
+  let since = null;
+  try { since = localStorage.getItem('santa_seen_results'); } catch (_) {}
+  if (since === null) { // first time on this phone: start fresh instead of replaying all history
+    try { localStorage.setItem('santa_seen_results', String(now())); } catch (_) {}
+    return [];
+  }
+  return S.bets.filter((b) => b.player_id === meId() && ['won', 'lost', 'refunded'].includes(b.state) && b.settled_at && new Date(b.settled_at).getTime() > Number(since))
+    .sort((a, b) => new Date(b.settled_at) - new Date(a.settled_at));
+}
+function viewWelcome(list) {
+  const p = me();
+  const ev = (b) => S.events.find((x) => x.id === b.event_id) || { title: 'Deleted event' };
+  const wins = list.filter((b) => b.state === 'won'), rest = list.filter((b) => b.state !== 'won');
+  const net = list.reduce((a, b) => a + (b.returned || 0) - b.stake, 0);
+  const side = (b) => `<span class="sd ${b.side ? 'y' : 'n'}">${b.side ? 'YES' : 'NO'}</span>`;
+  return `<div class="screen welcome">
+    <div class="brand">SANTA MARKET</div>
+    <h1 class="big wb-title">${wins.length ? 'HO HO HO' : 'WELCOME BACK'}, ${esc(p.name.toUpperCase())}!</h1>
+    <div class="wb-net"><span class="k">While you were away</span><span class="n ${net > 0 ? 'up' : net < 0 ? 'down' : ''}">${net > 0 ? '+' : net < 0 ? '−' : '±'}${fmt(Math.abs(net))}</span>${coin(34)}</div>
+    ${wins.length ? `<h2 class="sec wb-h">YOU WON</h2><div class="wb-wins">${wins.map((b) => `<div class="wcard" data-bid="${b.id}">
+      <div class="wt"><div class="ttl">${esc(ev(b).title)}</div><div class="meta">${fmt(b.stake)} on ${side(b)} · got back ${fmt(b.returned)}</div></div>
+      <div class="wn">+<span>${fmt(b.returned - b.stake)}</span>${coin(24)}</div></div>`).join('')}</div>` : ''}
+    ${rest.length ? `<h2 class="sec wb-h lost">${wins.length ? 'AND LOST' : 'YOU LOST'}</h2><div class="wb-losses">${rest.map((b) => `<div class="lrow">
+      <div class="wt"><div class="ttl">${esc(ev(b).title)}</div><div class="meta">${fmt(b.stake)} on ${side(b)}${b.state === 'refunded' ? ' · refunded' : ''}</div></div>
+      <div class="ln">${b.state === 'refunded' ? '±0' : `−${fmt(b.stake)}`}</div></div>`).join('')}</div>` : ''}
+    <button class="btn gold full wb-go" data-act="welcome-done">ON TO THE MARKETS</button>
+  </div>`;
+}
+
+// What this phone saw the last time it opened Leaders, so the page can show what moved since.
+function readSeen() {
+  try { return { rank: JSON.parse(localStorage.getItem('santa_seen_rank') || 'null'), feed: Number(localStorage.getItem('santa_seen_feed') || 0) }; } catch (_) { return { rank: null, feed: 0 }; }
+}
+function markSeen() {
+  const seen = readSeen();
+  ui.seenRank = seen.rank; ui.seenFeed = seen.feed;
+  try {
+    localStorage.setItem('santa_seen_rank', JSON.stringify(Object.fromEntries(ranking().map((r) => [r.id, { place: r.place, total: r.total }]))));
+    localStorage.setItem('santa_seen_feed', String(now()));
+  } catch (_) {}
+}
+function ago(ms) {
+  const m = Math.floor((now() - ms) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  if (m < 1440) return `${Math.floor(m / 60)} hr ago`;
+  return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
 function viewLeaders() {
   const rk = ranking();
-  const s = S.settings;
-  const split = s.payout_split || [];
+  const seen = ui.seenRank;
+  const row = (r, i) => {
+    const was = seen && seen[r.id];
+    const d = was ? was.place - r.place : 0;
+    const mv = d ? `<span class="mv ${d > 0 ? 'up' : 'down'}" aria-label="${d > 0 ? 'Up' : 'Down'} ${Math.abs(d)} since you last looked">${d > 0 ? '▲' : '▼'}${Math.abs(d)}</span>` : '';
+    return `<div class="lead ${r.id === meId() ? 'me' : ''}" data-pid="${r.id}" data-was="${was ? was.place : ''}" data-wastotal="${was ? was.total : ''}" style="${i === 0 ? 'border-top: 0' : ''}"><span class="rk">${r.tied ? `${r.place}<small>(Tied)</small>` : r.place}</span><span class="nm">${esc(r.name)}${r.id === meId() ? ' <span style="font-size: 12px; font-weight: 500; color: var(--mint)">you</span>' : ''}${mv}</span><span class="c">${fmt(r.total)} ${coin(16)}</span><span class="pay">${r.prize ? money(r.prize) : ''}</span></div>`;
+  };
   return `<div class="screen">${header()}
     <h1 class="big">LEADERS</h1>
-    <section class="card tin ${rk.some((r) => r.tied) ? 'ties' : ''}" style="margin-top: 14px; padding: 6px 12px">
-      ${rk.map((r, i) => `<div class="lead ${r.id === meId() ? 'me' : ''}" style="${i === 0 ? 'border-top: 0' : ''}"><span class="rk">${r.tied ? `${r.place}<small>(Tied)</small>` : r.place}</span><span class="nm">${esc(r.name)}${r.id === meId() ? ' <span style="font-size: 12px; font-weight: 500; color: var(--mint)">you</span>' : ''}</span><span class="c">${fmt(r.total)} ${coin(16)}</span><span class="pay">${r.prize ? money(r.prize) : ''}</span></div>`).join('')}
+    <section class="card tin board ${rk.some((r) => r.tied) ? 'ties' : ''}" style="margin-top: 14px; padding: 6px 12px">
+      ${rk.map(row).join('')}
     </section>
+    ${feed()}
   </div>${nav('leaders')}`;
+}
+
+// Everyone's recent bets, wins, and losses, newest first.
+function feed() {
+  const items = [];
+  for (const b of S.bets) {
+    const p = S.players.find((x) => x.id === b.player_id), e = S.events.find((x) => x.id === b.event_id);
+    if (!p || !e) continue;
+    items.push({ k: `p${b.id}`, t: new Date(b.placed_at).getTime(), p, e, b, kind: 'bet' });
+    if (b.state !== 'active' && b.settled_at) items.push({ k: `s${b.id}`, t: new Date(b.settled_at).getTime(), p, e, b, kind: b.state });
+  }
+  items.sort((a, b) => b.t - a.t);
+  if (!items.length) return '';
+  const side = (b) => `<span class="sd ${b.side ? 'y' : 'n'}">${b.side ? 'YES' : 'NO'}</span>`;
+  const rows = items.slice(0, 12).map((it) => {
+    const { b } = it, net = (b.returned || 0) - b.stake;
+    const [verb, amt, cls] = {
+      bet: [`bet ${fmt(b.stake)} on ${side(b)}`, fmt(b.stake), 'bet'],
+      won: [`won on ${side(b)}`, `+${fmt(net)}`, 'up'],
+      lost: [`lost on ${side(b)}`, `−${fmt(b.stake)}`, 'down'],
+      cashed_out: ['cashed out', `${net < 0 ? '−' : '+'}${fmt(Math.abs(net))}`, net < 0 ? 'down' : 'up'],
+      refunded: ['got a refund', '±0', 'even'],
+    }[it.kind];
+    const fresh = ui.seenFeed && it.t > ui.seenFeed;
+    return `<a class="fi ${it.kind}${fresh ? ' new' : ''}${it.p.id === meId() ? ' me' : ''}" data-k="${it.k}" href="#/e/${it.e.id}">
+      <span class="av">${esc(it.p.name[0])}</span>
+      <span class="fx"><span class="fm"><b>${esc(it.p.name)}</b> ${verb}</span><span class="fs">${ago(it.t)} · ${esc(it.e.title)}</span></span>
+      <span class="fa ${cls}">${amt}${coin(14)}</span></a>`;
+  });
+  return `<section class="card tin feed" style="margin-top: 12px; padding: 12px 12px 4px"><h2 class="sec">WINS &amp; LOSSES</h2><div class="fl-list">${rows.join('')}</div></section>`;
 }
 
 function viewAdmin() {
@@ -866,8 +953,11 @@ function render() {
   const sel = fid && typeof a.selectionStart === 'number' ? [a.selectionStart, a.selectionEnd] : null;
   const y = window.scrollY;
   const r = route();
+  if (r.name === 'leaders' && me() && render._route !== location.hash) markSeen();
   let html;
+  if (me() && ui.welcome === undefined) { const w = newResults(); ui.welcome = w.length ? w : null; }
   if (!me()) html = viewPicker();
+  else if (ui.welcome) html = viewWelcome(ui.welcome);
   else if (r.name === 'e' && r.id) html = viewEvent(r.id);
   else if (r.name === 'coins') html = viewCoins();
   else if (r.name === 'leaders') html = viewLeaders();
@@ -1083,6 +1173,13 @@ async function act(a, d = {}) {
       });
       break;
     case 'tab': ui.tab = d.tab; render(); break;
+    case 'welcome-done': {
+      try { localStorage.setItem('santa_seen_results', String(now())); } catch (_) {}
+      ui.welcome = null;
+      document.documentElement.dataset.vt = 'fade';
+      if (document.startViewTransition && !reduceMotion()) document.startViewTransition(render); else render();
+      break;
+    }
     case 'sort': {
       if (d.sort === 'shuffle') ui.shuffle = {}; // every tap deals a new order
       ui.sort = d.sort;
@@ -1393,17 +1490,33 @@ async function checkForUpdate() {
   } catch (e) { /* offline: try again next time */ }
 }
 
-// Pull to refresh: drag down from the very top of a page and let go.
+// Pull to refresh: drag down from the very top of a page and let go. The page follows
+// your finger, and an ornament on a string hangs in the red gap above it.
 const ptr = document.createElement('div');
 ptr.className = 'ptr';
 ptr.setAttribute('aria-hidden', 'true');
-ptr.innerHTML = `<span class="ptr-coin">${coin(26)}</span><span class="ptr-t">Pull to refresh</span>`;
+ptr.innerHTML = `<i class="str"></i><span class="o">${coin(24)}</span><span class="t">Pull to refresh</span>`;
 document.body.appendChild(ptr);
 const PULL = 70;
 let pull = null;
+// The ornament sits in the middle of the gap the pull opens.
+function setPull(d) {
+  const L = Math.max(0, d * 0.5 - 16), scr = app.querySelector('.screen');
+  if (scr) scr.style.transform = d ? `translateY(${d}px)` : '';
+  ptr.querySelector('.str').style.height = `${L}px`;
+  ptr.querySelector('.o').style.transform = `translate(-50%, ${L}px) rotate(${Math.sin(d / 9) * 10}deg)`;
+  const t = ptr.querySelector('.t');
+  t.style.transform = `translate(30px, ${L}px)`;
+  t.style.opacity = d > 52 ? Math.min(1, (d - 52) / 20) : 0;
+  const ready = d >= PULL;
+  if (ready !== ptr.classList.contains('ready')) {
+    ptr.classList.toggle('ready', ready);
+    t.textContent = ready ? 'Let go to refresh' : 'Pull to refresh';
+  }
+}
 document.addEventListener('touchstart', (ev) => {
   const t = ev.touches[0];
-  pull = (scrollY <= 0 && ev.touches.length === 1 && !ui.modal && !ev.target.closest('input, select, textarea, .coinslide'))
+  pull = (scrollY <= 0 && ev.touches.length === 1 && !ui.modal && !document.querySelector('.cf') && !ev.target.closest('input, select, textarea, .coinslide'))
     ? { x: t.clientX, y: t.clientY, d: 0, on: false } : null;
 }, { passive: true });
 document.addEventListener('touchmove', (ev) => {
@@ -1414,29 +1527,28 @@ document.addEventListener('touchmove', (ev) => {
     if (dy < 10 || scrollY > 0) return;
     pull.on = true;
     ptr.classList.add('on');
+    const scr = app.querySelector('.screen');
+    if (scr) scr.style.transition = 'none';
   }
-  pull.d = Math.max(0, Math.min((dy - 10) * 0.55, PULL + 30));
-  ptr.style.transform = `translate(-50%, ${pull.d - 64}px)`;
-  ptr.querySelector('.ptr-coin').style.transform = `rotate(${pull.d * 5}deg)`;
-  const ready = pull.d >= PULL;
-  if (ready !== ptr.classList.contains('ready')) {
-    ptr.classList.toggle('ready', ready);
-    ptr.querySelector('.ptr-t').textContent = ready ? 'Let go to refresh' : 'Pull to refresh';
-  }
+  pull.d = Math.max(0, Math.min((dy - 10) * 0.6, PULL + 40));
+  setPull(pull.d);
 }, { passive: true });
 document.addEventListener('touchend', () => {
   if (!pull) return;
   const go = pull.on && pull.d >= PULL;
   pull = null;
+  const scr = app.querySelector('.screen');
+  if (scr) scr.style.transition = 'transform .4s cubic-bezier(.16,1,.3,1)';
+  ptr.classList.add('settle');
   if (go) {
     ptr.classList.add('busy');
-    ptr.querySelector('.ptr-t').textContent = 'Refreshing…';
-    ptr.style.transform = `translate(-50%, ${PULL - 64}px)`;
+    ptr.querySelector('.t').textContent = 'Refreshing…';
+    setPull(PULL);
     freshReload();
     return;
   }
-  ptr.classList.remove('on', 'ready');
-  ptr.style.transform = '';
+  setPull(0);
+  setTimeout(() => { ptr.classList.remove('on', 'ready', 'settle'); if (scr) scr.style.transition = ''; }, 400);
 }, { passive: true });
 
 /* ------------------------------------------------------------ boot */
