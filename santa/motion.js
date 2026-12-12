@@ -177,11 +177,11 @@ function holdRenders() {
 render = function () {
   if (held && held.hash === location.hash) { held.pending = true; return; }
   const prevHash = render._route;
-  const before = new Map();
+  const before = new Map(), shelf0 = shelfState();
   $$('[data-eid], .fi[data-k], .lead[data-pid]').forEach((el) => before.set(el.dataset.eid || el.dataset.k || el.dataset.pid, el.getBoundingClientRect()));
   baseRender();
   if (!S.loaded) return;
-  const ctx = { arrived: prevHash !== location.hash, before, route: route() };
+  const ctx = { arrived: prevHash !== location.hash, before, shelf: shelf0, route: route() };
   afterRender.forEach((f) => { try { f(ctx); } catch (e) { console.error(e); } });
 };
 function wrapAct(fn) { const prev = act; act = async function (a, d = {}) { return fn(a, d, () => prev(a, d)); }; }
@@ -343,6 +343,34 @@ function sockTo(svg, st, dur = 260) {
 }
 // The mantel's own height (what its style sets, without the border), so held heights match a redraw exactly.
 const mantelHeight = (m) => parseFloat(getComputedStyle(m).height) || m.getBoundingClientRect().height;
+// The YES / NO bar on the mantel shelf: how wide the YES side is and both totals.
+function shelfState(m = $('.mantel')) {
+  const y = m && $('.shelf .y', m), n = m && $('.shelf .n', m);
+  return y && n ? { w: y.style.width, y: numOf(y), n: numOf(n) } : null;
+}
+const shelfText = { y: (v) => `YES ${fmt(v)}`, n: (v) => `${fmt(v)} NO` };
+function setShelf(m, st) {
+  const y = $('.shelf .y', m), n = $('.shelf .n', m);
+  if (!st || !y || !n) return;
+  y.style.transition = 'none'; // motion.js moves the bar itself; the stylesheet's own slide would fight it
+  y.style.width = st.w;
+  const ty = textNode(y), tn = textNode(n);
+  if (ty) ty.nodeValue = shelfText.y(st.y);
+  if (tn) tn.nodeValue = shelfText.n(st.n);
+}
+// Slides the YES side to its new width while both totals count to their new values.
+function slideShelf(m, from, to, dur = 700, delay = 0) {
+  const y = $('.shelf .y', m), n = $('.shelf .n', m);
+  if (!from || !to || !y || !n) return;
+  y.style.transition = 'none';
+  y.style.width = to.w;
+  if (from.w !== to.w) y.animate([{ width: from.w }, { width: to.w }], { duration: dur, delay, easing: 'cubic-bezier(.45,0,.2,1)', fill: 'backwards' });
+  later(() => {
+    count(textNode(y), from.y, to.y, dur, shelfText.y);
+    count(textNode(n), from.n, to.n, dur, shelfText.n);
+  }, delay);
+}
+let shelfBusy = false, betRunning = false; // a bet or cash out is sliding the bar itself
 // Where every stocking on the mantel is, relative to the mantel, plus the mantel itself.
 function snapMantel() {
   const m = $('.mantel');
@@ -352,7 +380,7 @@ function snapMantel() {
     const r = x.getBoundingClientRect(), svg = $('.sock', x), b = svg && sockBox(svg);
     stk.set(x.dataset.stk, { left: r.left - mr.left, top: r.top - mr.top, width: r.width, html: x.innerHTML, sock: b && { x: b.x - mr.left, y: b.y - mr.top, w: b.w, h: b.h } });
   });
-  return { top: mr.top, height: mantelHeight(m), stk };
+  return { top: mr.top, height: mantelHeight(m), stk, shelf: shelfState(m) };
 }
 // After a redraw: keep the mantel where it was on screen (no jump), and hold each stocking at its old spot.
 function holdMantel(snap) {
@@ -376,6 +404,15 @@ async function showMantel(m) {
 }
 let preBet = null; // the mantel just before a bet is sent
 
+/* Live updates on an event: when someone else bets or cashes out, the YES / NO bar slides to its new split. */
+onRender(({ arrived, shelf, route: r }) => {
+  if (r.name !== 'e' || arrived || shelfBusy || !shelf) return;
+  const m = $('.mantel'), to = shelfState(m);
+  if (!to || (to.w === shelf.w && to.y === shelf.y && to.n === shelf.n)) return;
+  setShelf(m, shelf);
+  slideShelf(m, shelf, to, 700);
+});
+
 /* Placing a bet: your wallet drops in, pays coins into your stocking, and counts down. */
 {
   let stake = 0;
@@ -385,7 +422,8 @@ let preBet = null; // the mantel just before a bet is sent
   });
   celebrate = async function (pid, oldH, oldMH) {
     const release = holdRenders(); // live updates wait, so the stocking stays put while coins fly into it
-    try { await placeBet(pid); } finally { release(); }
+    betRunning = true;
+    try { await placeBet(pid); } finally { betRunning = false; shelfBusy = false; release(); }
   };
   async function placeBet(pid) {
     const snap = preBet; preBet = null;
@@ -404,6 +442,8 @@ let preBet = null; // the mantel just before a bet is sent
     if (labT) labT.nodeValue = fmt(before);
     if (!before && cuff) cuff.style.opacity = 0;
     // The mantel keeps its old height from the first frame after the redraw; it grows with the stocking below.
+    const shelfTo = shelfState(m);
+    if (snap) setShelf(m, snap.shelf); // the bar waits for the coins
     const oldMH = snap ? snap.height : 0, newMH = mantelHeight(m), resize = oldMH && Math.abs(oldMH - newMH) > 1;
     if (resize) m.style.height = `${oldMH}px`;
     await showMantel(m);
@@ -434,8 +474,7 @@ let preBet = null; // the mantel just before a bet is sent
     const c3 = $('.cuff', k3);
     if (c3 && c3.style.opacity === '0') { c3.style.opacity = ''; A(c3, [{ opacity: 0, scale: '.6' }, { opacity: 1, scale: '1' }], { duration: 380, delay: 80, easing: BACK }); }
     if (held) releaseMantel(held.stks);
-    const span = $(side ? '.mantel .shelf .y' : '.mantel .shelf .n'), t = textNode(span);
-    if (t) { const to = numOf({ textContent: t.nodeValue }); count(t, Math.max(0, to - stake), to, 700, (n) => (side ? `YES ${fmt(n)}` : `${fmt(n)} NO`)); }
+    if (snap) slideShelf(m, snap.shelf, shelfTo, 750);
     await sleep(900);
     const s4 = $('.sock', k3); if (s4) { if (s4._an) s4._an.cancel(); s4.style.transform = ''; }
     walletAway(w);
@@ -471,7 +510,7 @@ function openTicket(c) {
     if (!RM) scrim.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 320, fill: 'forwards' });
     if (!RM) await box.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(70px)' }], { duration: 340, easing: 'ease-in', fill: 'forwards' }).finished;
     root.remove();
-    if (ok) { preBet = snapMantel(); c.fn(); }
+    if (ok) { preBet = snapMantel(); shelfBusy = true; Promise.resolve(c.fn()).finally(() => { if (!betRunning) shelfBusy = false; }); }
   };
   const onKey = (ev) => { if (ev.key === 'Escape') close(false); };
   document.addEventListener('keydown', onKey);
@@ -521,11 +560,12 @@ onRender(({ arrived, route: r }) => {
     if (fn !== 'cash_out' || RM) return baseRpc(fn, args, okMsg);
     const bal0 = me().coins, snap = snapMantel();
     holdBalance = true;
+    shelfBusy = true;
     const res = await baseRpc(fn, args, okMsg);
     const o = snap && snap.stk.get(meId()), mine = $(`.stk[data-stk="${meId()}"]`);
-    if (!res || !o || !o.sock || !mine) { holdBalance = false; return res; }
+    if (!res || !o || !o.sock || !mine) { holdBalance = false; shelfBusy = false; return res; }
     const release = holdRenders(); // live updates wait, so the stockings stay put
-    try { return await emptyInto(res, snap, o, bal0); } finally { holdBalance = false; release(); }
+    try { return await emptyInto(res, snap, o, bal0); } finally { holdBalance = false; shelfBusy = false; release(); }
   };
   async function emptyInto(res, snap, o, bal0) {
     // 1. No jump: the mantel stays put on screen and every stocking holds its old spot.
@@ -540,6 +580,8 @@ onRender(({ arrived, route: r }) => {
     const gsock = $('.sock', ghost), glab = $('.lab', ghost), gT = textNode(glab), had = gT ? numOf({ textContent: gT.nodeValue }) : 0;
     const newMH = mantelHeight(m);
     if (Math.abs(snap.height - newMH) > 1) m.style.height = `${snap.height}px`;
+    const shelfTo = shelfState(m);
+    setShelf(m, snap.shelf); // the bar waits for the coins
     const hbt = textNode($('.top .bal'));
     if (hbt) hbt.nodeValue = fmt(bal0);
     await showMantel(m);
@@ -553,6 +595,7 @@ onRender(({ arrived, route: r }) => {
     const N = 8, GAP = 90, FLY = 600, got = bal1 - bal0;
     const mouth = () => { if (!gsock.isConnected) return null; const b = sockBox(gsock); return [b.x, b.y + 6]; };
     if (Math.abs(snap.height - newMH) > 1) { m.style.height = `${newMH}px`; m.animate([{ height: `${snap.height}px` }, { height: `${newMH}px` }], { duration: GAP * N + 300, easing: 'ease-in-out' }); }
+    slideShelf(m, snap.shelf, shelfTo, GAP * N + 300);
     const flights = [];
     for (let i = 0; i < N; i++) {
       const p = (i + 1) / N;
