@@ -334,3 +334,20 @@ html[data-vt=back]::view-transition-new(root) { animation: vt-in-l 320ms cubic-b
 @keyframes acc-in { from { opacity: 0; transform: translateY(-6px); } }
 
 .card.cream .note { color: #6A3A42; }
+
+/* event sort row */
+.sortbar { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.sorts { flex: 1; min-width: 0; display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+.sorts::-webkit-scrollbar { display: none; }
+.sorts button, .sortbar .shuf { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 9px; border: 1.5px solid rgba(255,246,230,.45); border-radius: 17px; background: transparent; font-size: 12.5px; font-weight: 700; transition: transform .1s ease-out, background-color .15s; }
+.sorts button:active, .sortbar .shuf:active { transform: scale(.94); }
+.sorts button.on, .sortbar .shuf.on { border-color: var(--cream); background: var(--cream); color: var(--red-dark); }
+.sortbar.resort .shuf.on svg { animation: shuf .45s cubic-bezier(.16,1,.3,1); }
+@keyframes shuf { from { transform: rotate(-180deg) scale(.6); } }
+.list.resort > * { animation: resort .38s cubic-bezier(.16,1,.3,1) both; }
+.list.resort > :nth-child(2) { animation-delay: 30ms; } .list.resort > :nth-child(3) { animation-delay: 60ms; }
+.list.resort > :nth-child(4) { animation-delay: 90ms; } .list.resort > :nth-child(5) { animation-delay: 120ms; }
+.list.resort > :nth-child(n+6) { animation-delay: 150ms; }
+@keyframes resort { from { opacity: 0; transform: translateY(10px); } }
+.sortbar .shuf { width: 38px; height: 38px; padding: 0; justify-content: center; border-radius: 20px; border-color: var(--gold); color: var(--gold); }
+.sortbar .shuf.on { border-color: var(--gold); background: var(--gold); color: var(--red-dark); }

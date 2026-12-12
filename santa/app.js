@@ -10,7 +10,7 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { pe
 const app = document.getElementById('app');
 
 const S = { settings: null, players: [], events: [], bets: [], offset: 0, loaded: false, pinSet: true };
-const ui = { tbl: { edits: {}, sel: new Set(), filter: 'all', q: '', bulk: {} }, tab: 'open', q: '', side: {}, amt: {}, edit: {}, newEv: { mode: 'prob' }, modal: null, busy: false };
+const ui = { tbl: { edits: {}, sel: new Set(), filter: 'all', q: '', bulk: {} }, tab: 'open', q: '', side: {}, amt: {}, edit: {}, newEv: { mode: 'prob' }, modal: null, busy: false, sort: 'usual', shuffle: {} };
 
 /* ------------------------------------------------------------ helpers */
 const $ = (sel) => app.querySelector(sel);
@@ -142,6 +142,7 @@ const ICON = {
   admin: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="m9 12 2 2 4-4"/>',
   table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
+  shuffle: '<path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22M18 2l4 4-4 4M2 6h1.9c1.5 0 2.9.9 3.6 2.2M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8M18 14l4 4-4 4"/>',
 };
 // The coin: gold disc, darker rim, embossed star. Used wherever coins show.
 // Chocolate gelt: foil coin with a crinkled edge and a pressed tree.
@@ -260,6 +261,19 @@ function viewMarkets() {
     list = list.filter((e) => e.title.toLowerCase().includes(q));
   }
   list.sort((a, b) => cmpKeys(eventSortKey(a, t), eventSortKey(b, t)));
+  // Sort choices live only in memory, so a refresh goes back to the usual order.
+  if (ui.sort !== 'usual') {
+    const base = new Map(list.map((e, i) => [e.id, i]));
+    const pop = popularity();
+    const byPop = (e) => pop.get(e.id) || { people: 0, coins: 0 };
+    const cmp = {
+      most: (a, b) => byPop(b).people - byPop(a).people || byPop(b).coins - byPop(a).coins,
+      least: (a, b) => byPop(a).people - byPop(b).people || byPop(a).coins - byPop(b).coins,
+      az: (a, b) => a.title.localeCompare(b.title, 'en', { sensitivity: 'base', numeric: true }),
+      shuffle: (a, b) => shuffleKey(a.id) - shuffleKey(b.id),
+    }[ui.sort];
+    list.sort((a, b) => cmp(a, b) || base.get(a.id) - base.get(b.id));
+  }
 
   const cards = list.map((e) => {
     const st = statusLine(e, t);
@@ -293,9 +307,21 @@ function viewMarkets() {
     <h1 class="big">HO HO ODDS</h1>
     <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab ${k === ui.tab ? 'on' : ''}" role="tab" aria-selected="${k === ui.tab}" data-act="tab" data-tab="${k}">${l}</button>`).join('')}</div>
     <input class="search" id="search" type="search" placeholder="Search events" value="${esc(ui.q)}" data-bind="q" autocomplete="off">
-    <div class="list">${cards.join('') || `<div class="empty">${empty}</div>`}</div>
+    <div class="sortbar${ui.resorted ? ' resort' : ''}"><div class="sorts" role="group" aria-label="Sort events">${[['usual', 'Usual'], ['most', 'Popular'], ['least', 'Least popular'], ['az', 'A–Z']].map(([k, l]) => `<button class="${ui.sort === k ? 'on' : ''}" aria-pressed="${ui.sort === k}" data-act="sort" data-sort="${k}">${l}</button>`).join('')}</div><button class="shuf ${ui.sort === 'shuffle' ? 'on' : ''}" aria-pressed="${ui.sort === 'shuffle'}" data-act="sort" data-sort="shuffle" aria-label="Shuffle events" title="Shuffle">${icon('shuffle', 18, 2.2)}</button></div>
+    <div class="list${ui.resorted ? ' resort' : ''}">${cards.join('') || `<div class="empty">${empty}</div>`}</div>
   </div>${nav('markets')}`;
 }
+
+// Popularity = how many people bet on it, then how many coins went in.
+function popularity() {
+  const m = new Map();
+  for (const b of S.bets) {
+    const r = m.get(b.event_id) || { who: new Set(), coins: 0 };
+    r.who.add(b.player_id); r.coins += b.stake; m.set(b.event_id, r);
+  }
+  return new Map([...m].map(([k, r]) => [k, { people: r.who.size, coins: r.coins }]));
+}
+function shuffleKey(id) { return ui.shuffle[id] ?? (ui.shuffle[id] = Math.random()); }
 
 function settledLine(eid, pid) {
   const mine = S.bets.filter((b) => b.event_id === eid && b.player_id === pid);
@@ -982,6 +1008,12 @@ async function act(a, d = {}) {
       });
       break;
     case 'tab': ui.tab = d.tab; render(); break;
+    case 'sort': {
+      if (d.sort === 'shuffle') ui.shuffle = {}; // every tap deals a new order
+      ui.sort = d.sort;
+      ui.resorted = true; render(); ui.resorted = false;
+      break;
+    }
     case 'preside': ui.side[id] = d.side === '1'; break;
     case 'side': ui.side[id] = d.side === '1'; render(); break;
     case 'amt': ui.amt[id] = String(d.v); render(); break;
@@ -1195,7 +1227,7 @@ function tabHashes() {
 let touch = null;
 document.addEventListener('touchstart', (ev) => {
   const t = ev.touches[0];
-  const busy = ui.modal || ev.touches.length > 1 || ev.target.closest('.twrap, .tabs, .chips, input, select, textarea, .slider');
+  const busy = ui.modal || ev.touches.length > 1 || ev.target.closest('.twrap, .tabs, .sortbar, .chips, input, select, textarea, .slider');
   touch = busy ? null : { x: t.clientX, y: t.clientY, at: Date.now() };
 }, { passive: true });
 document.addEventListener('touchend', (ev) => {
