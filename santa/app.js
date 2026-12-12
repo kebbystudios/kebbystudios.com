@@ -487,7 +487,6 @@ function viewEvent(id) {
       </div>`}
       ${cap < lo ? '' : `<div class="preview" id="preview">${previewText(e, side, ui.amt[id] ?? '')}</div>`}
       <button class="btn gold full" style="margin-top: 12px" data-act="bet" data-id="${id}" ${side === undefined || !ui.amt[id] ? 'disabled' : ''}>${pos ? 'ADD TO MY BET' : 'PLACE BET'}</button>
-      <div class="note">Locked in once placed. ${e.cash_out ? 'Refund your full stake any time before it starts. After that, you can cash out, but the value drops to 0 by the end.' : '<b style="color: var(--gold)">No cash out once it starts.</b> Before then you can refund your full stake.'} Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
     </section>`;
   } else if (open && pos) {
     betBox = `<div class="note" style="margin-top: 10px">You’re at the ${fmt(s.max_bet)}-coin max for this event.</div>`;
@@ -512,17 +511,14 @@ function viewEvent(id) {
     </section>`;
   }
 
-  const history = S.bets.filter((b) => b.event_id === id && b.player_id === pid && b.state !== 'active');
-  const histBox = history.length ? `<div class="note" style="margin-top: 10px">Earlier on this event: ${history.map((b) => `${fmt(b.stake)} on ${sideName(b.side)} → ${b.state.replace('_', ' ')} ${fmt(b.returned || 0)}`).join(' · ')}</div>` : '';
 
   return `<div class="screen">
     <div class="top"><a href="#/" class="chip" style="padding: 0 12px 0 6px; text-decoration: none; color: var(--cream)" aria-label="Back to markets">${icon('back', 20, 2.4)} Markets</a>
       <span class="chip" style="border-color: transparent"><span class="av">${esc(pl.name[0])}</span><span class="bal">${fmt(pl.coins)}</span> ${coin(15)}</span></div>
     <div class="when ${st.cls}" style="margin-top: 14px; font: 400 24px/1 var(--display); color: var(--gold)" data-status="${id}">${esc(st.text)}</div>
     <h1 class="q">${esc(e.title)}</h1>
-    ${e.status === 'resolved' || e.status === 'cancelled' ? `<div class="card tin" style="text-align: center; font: 400 34px/1.1 var(--display)">${e.status === 'cancelled' ? 'INVALIDATED · ALL BETS REFUNDED' : `IT WAS ${e.outcome ? 'YES' : 'NO'}`}</div>` : `<div class="oddsrow">${sideBtn(true)}${sideBtn(false)}</div>
-    <div class="note" style="text-align: center; margin-top: 0">Payout is your total return per coin: 100 coins at ${odds(e.yes_odds)} gets back ${fmt(Math.floor(100 * e.yes_odds))}.</div>`}
-    ${posBox}${betBox}${histBox}
+    ${e.status === 'resolved' || e.status === 'cancelled' ? `<div class="card tin" style="text-align: center; font: 400 34px/1.1 var(--display)">${e.status === 'cancelled' ? 'INVALIDATED · ALL BETS REFUNDED' : `IT WAS ${e.outcome ? 'YES' : 'NO'}`}</div>` : `<div class="oddsrow">${sideBtn(true)}${sideBtn(false)}</div>`}
+    ${posBox}${betBox}
     ${mantel(e)}
     ${isAdmin() ? adminEventBox(e) : ''}
   </div>${nav('markets')}`;
