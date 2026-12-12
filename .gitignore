@@ -6,3 +6,6 @@ arc/assets/
 .agents/
 .claude/
 skills-lock.json
+
+# Design notes for the Santa game (not part of the site).
+santa/PRODUCT.md

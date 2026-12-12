@@ -1,0 +1,850 @@
+'use strict';
+
+const SUPABASE_URL = 'https://xwckourhdkpxfwpajlzk.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_WHO8ihWT3VOSsWgSbq0hDQ_cKKJ3uiq';
+const REFUND_DEFAULT_MIN = 3;
+const REFUND_MAX_MIN = 15;
+const RECENT_MIN = 30;
+
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false } });
+const app = document.getElementById('app');
+
+const S = { settings: null, players: [], events: [], bets: [], offset: 0, loaded: false, pinSet: true };
+const ui = { tab: 'open', q: '', side: {}, amt: {}, edit: {}, newEv: { mode: 'prob' }, modal: null, busy: false };
+
+/* ------------------------------------------------------------ helpers */
+const $ = (sel) => app.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (n) => Math.round(n).toLocaleString('en-US');
+const money = (n) => '$' + (Math.round(n * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
+const trim0 = (x) => String(Number(Number(x).toFixed(2)));
+const odds = (x) => trim0(x) + '×';
+const pct = (x) => trim0(x) + '%';
+const now = () => Date.now() + S.offset;
+const oddsFor = (p) => Math.floor(10000 / p) / 100; // same rounding as the database
+
+const meId = () => localStorage.getItem('santa_player');
+const me = () => S.players.find((p) => p.id === meId());
+const isAdmin = () => !!(me() && me().is_admin);
+const pin = () => localStorage.getItem('santa_admin_pin') || '';
+
+function times(e) {
+  if (!e.starts_at) return { start: null, end: null };
+  const start = new Date(e.starts_at).getTime();
+  return { start, end: start + e.duration_minutes * 60000 };
+}
+function phase(e, t = now()) {
+  if (e.status === 'draft') return 'draft';
+  if (e.status === 'resolved') return 'resolved';
+  if (e.status === 'cancelled') return 'cancelled';
+  const { start, end } = times(e);
+  if (start === null) return 'unscheduled';
+  if (t < start) return 'upcoming';
+  if (t < end) return 'live';
+  return 'ended';
+}
+function exitValue(stake, e, t = now()) {
+  const { start, end } = times(e);
+  if (start === null || t <= start) return stake;
+  if (t >= end) return 0;
+  return Math.floor((stake * (end - t)) / (end - start));
+}
+function lots(eid, pid, state = 'active') {
+  return S.bets.filter((b) => b.event_id === eid && (!pid || b.player_id === pid) && (!state || b.state === state));
+}
+function position(eid, pid, t = now()) {
+  const ls = lots(eid, pid);
+  if (!ls.length) return null;
+  const e = S.events.find((x) => x.id === eid);
+  return {
+    side: ls[0].side,
+    stake: ls.reduce((a, b) => a + b.stake, 0),
+    pays: ls.reduce((a, b) => a + Math.floor(b.stake * b.odds), 0),
+    exit: ls.reduce((a, b) => a + exitValue(b.stake, e, t), 0),
+    lots: ls,
+  };
+}
+const inBets = (pid) => S.bets.filter((b) => b.player_id === pid && b.state === 'active').reduce((a, b) => a + b.stake, 0);
+function ranking() {
+  return S.players
+    .map((p) => ({ ...p, total: p.coins + inBets(p.id) }))
+    .sort((a, b) => b.total - a.total || a.sort - b.sort);
+}
+function prizeFor(rank) {
+  const split = (S.settings && S.settings.payout_split) || [];
+  const pot = Number((S.settings && S.settings.pot_usd) || 0);
+  return rank < split.length ? (pot * split[rank]) / 100 : 0;
+}
+function fmtLeft(ms) {
+  if (ms <= 0) return '0m';
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return Math.ceil(ms / 1000) + 's';
+  const h = Math.floor(m / 60);
+  return h ? `${h}h ${m % 60}m` : `${m}m`;
+}
+function fmtWhen(ms) {
+  const d = new Date(ms);
+  const days = (ms - now()) / 86400000;
+  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  if (days < 6 && days > -1) return `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${time}`;
+  return `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${time}`;
+}
+function hoursLabel(min) { const h = min / 60; return `${trim0(h)} hr${h === 1 ? '' : 's'}`; }
+function statusLine(e, t = now()) {
+  const ph = phase(e, t);
+  const { start, end } = times(e);
+  switch (ph) {
+    case 'draft': return { cls: '', text: 'Draft · only you can see this' };
+    case 'unscheduled': return { cls: '', text: 'Open · no start time yet' };
+    case 'upcoming': return { cls: '', text: `Starts ${fmtWhen(start)} · ${hoursLabel(e.duration_minutes)}` };
+    case 'live': return { cls: 'live', text: `LIVE · ${fmtLeft(end - t)} left` };
+    case 'ended': return { cls: 'live', text: 'Time’s up · waiting for Kevin to settle' };
+    case 'resolved': return { cls: '', text: `${e.outcome ? 'YES' : 'NO'} happened` };
+    case 'cancelled': return { cls: '', text: 'Invalidated · everyone refunded' };
+  }
+}
+const sideName = (s) => (s ? 'Yes' : 'No');
+const toLocalInput = (iso) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const fromLocalInput = (v) => (v ? new Date(v).toISOString() : null);
+
+const ICON = {
+  markets: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  coins: '<circle cx="8" cy="8" r="6"/><path d="M18.1 10.4A6 6 0 1 1 10.3 18M7 6h1v4M16.7 13.9l.7.7-2.8 2.8"/>',
+  leaders: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.7V17c0 .6-.5 1-1 1.2C7.9 18.8 7 20.2 7 22M14 14.7V17c0 .6.5 1 1 1.2 1.1.6 2 2 2 3.8M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
+  admin: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+};
+const icon = (n, s = 24, w = 1.8) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
+
+function toast(msg, err = false) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'show' + (err ? ' err' : '');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (t.className = ''), err ? 4200 : 2600);
+}
+
+/* ------------------------------------------------------------ data */
+async function load() {
+  const [st, pl, ev, bt] = await Promise.all([
+    sb.from('settings').select('*').eq('id', 1).single(),
+    sb.from('players').select('*').order('sort'),
+    sb.from('events').select('*').order('sort'),
+    sb.from('bets').select('*').order('placed_at'),
+  ]);
+  const err = st.error || pl.error || ev.error || bt.error;
+  if (err) throw err;
+  S.settings = st.data; S.players = pl.data; S.events = ev.data; S.bets = bt.data;
+  S.loaded = true;
+}
+let reloadTimer;
+function scheduleReload() {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(async () => { try { await load(); render(); } catch (e) { console.error(e); } }, 250);
+}
+async function syncClock() {
+  const t0 = Date.now();
+  const { data, error } = await sb.rpc('server_now');
+  if (!error && data) S.offset = new Date(data).getTime() - (t0 + Date.now()) / 2;
+}
+async function rpc(fn, args, okMsg) {
+  if (ui.busy) return null;
+  ui.busy = true;
+  try {
+    const { data, error } = await sb.rpc(fn, args);
+    if (error) {
+      if (/Wrong admin PIN/.test(error.message)) localStorage.removeItem('santa_admin_pin');
+      toast(error.message.replace(/^.*?ERROR:\s*/, ''), true);
+      return null;
+    }
+    if (okMsg) toast(typeof okMsg === 'function' ? okMsg(data) : okMsg);
+    await load();
+    render();
+    return { data };
+  } catch (e) {
+    toast('Couldn’t reach the server. Check your connection.', true);
+    return null;
+  } finally {
+    ui.busy = false;
+  }
+}
+
+/* ------------------------------------------------------------ views */
+function route() {
+  const h = location.hash.replace(/^#\/?/, '');
+  const [name, id] = h.split('/');
+  return { name: name || 'markets', id: id ? Number(id) : null };
+}
+
+function header() {
+  const p = me();
+  return `<div class="top"><div class="brand">SANTA MARKET</div>
+    <button class="chip" data-act="switch" aria-label="Switch player"><span class="av">${esc(p.name[0])}</span>${esc(p.name)} · ${fmt(p.coins)}</button></div>`;
+}
+
+function nav(active) {
+  const items = [['markets', 'Markets', '#/'], ['coins', 'My coins', '#/coins'], ['leaders', 'Leaders', '#/leaders']];
+  if (isAdmin()) items.push(['admin', 'Admin', '#/admin']);
+  return `<nav class="bottom" aria-label="Main"><div class="in">${items
+    .map(([k, l, h]) => `<a href="${h}" class="${k === active ? 'on' : ''}"${k === active ? ' aria-current="page"' : ''}>${icon(k)}${l}</a>`)
+    .join('')}</div></nav>`;
+}
+
+function viewPicker() {
+  return `<div class="screen" style="padding-bottom: calc(var(--safe-bottom) + 30px)">
+    <div class="brand">SANTA MARKET</div>
+    <h1 class="big">WHO’S PLAYING?</h1>
+    <div class="sub">Pick your name. This phone will remember it.</div>
+    <div class="pick">${S.players
+      .map((p, i) => `<button class="orn ${i % 2 ? 'no' : 'yes'}" data-act="pick" data-id="${p.id}">${esc(p.name)}${p.is_admin ? '<small>admin</small>' : ''}</button>`)
+      .join('')}</div></div>`;
+}
+
+function eventSortKey(e, t) {
+  const ph = phase(e, t);
+  const order = { live: 0, ended: 1, upcoming: 2, unscheduled: 3, draft: 4, resolved: 5, cancelled: 6 }[ph];
+  const { start } = times(e);
+  return [order, ph === 'resolved' || ph === 'cancelled' ? -new Date(e.resolved_at).getTime() : start ?? Infinity, e.sort];
+}
+function cmpKeys(a, b) { for (let i = 0; i < a.length; i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; } return 0; }
+
+function viewMarkets() {
+  const t = now();
+  const pid = meId();
+  const drafts = S.events.filter((e) => e.status === 'draft');
+  const tabs = [['open', 'Open'], ['mine', 'My bets'], ['settled', 'Settled']];
+  if (isAdmin() && drafts.length) tabs.push(['drafts', `Drafts · ${drafts.length}`]);
+  if (!tabs.some(([k]) => k === ui.tab)) ui.tab = 'open';
+
+  let list = S.events.filter((e) => {
+    if (ui.tab === 'open') return e.status === 'open';
+    if (ui.tab === 'settled') return e.status === 'resolved' || e.status === 'cancelled';
+    if (ui.tab === 'drafts') return e.status === 'draft';
+    if (ui.tab === 'mine') return S.bets.some((b) => b.event_id === e.id && b.player_id === pid);
+    return true;
+  });
+  if (ui.q.trim()) {
+    const q = ui.q.trim().toLowerCase();
+    list = list.filter((e) => e.title.toLowerCase().includes(q));
+  }
+  list.sort((a, b) => cmpKeys(eventSortKey(a, t), eventSortKey(b, t)));
+
+  const cards = list.map((e) => {
+    const st = statusLine(e, t);
+    const pos = position(e.id, pid, t);
+    const settled = e.status === 'resolved' || e.status === 'cancelled';
+    const myLine = pos
+      ? `You: ${fmt(pos.stake)} on ${sideName(pos.side)} · cash out <span data-exit="${e.id}">${fmt(pos.exit)}</span>`
+      : settled ? settledLine(e.id, pid) : '';
+    const right = settled
+      ? `<div class="orn ${e.outcome ? 'yes' : 'no'}" aria-hidden="true">${e.status === 'cancelled' ? 'VOID' : e.outcome ? 'YES' : 'NO'}</div>`
+      : `<div class="orns">
+          <a class="orn yes" href="#/e/${e.id}" data-act="preside" data-id="${e.id}" data-side="1">YES<small>${pct(e.yes_prob)}</small>${odds(e.yes_odds)}</a>
+          <a class="orn no" href="#/e/${e.id}" data-act="preside" data-id="${e.id}" data-side="0">NO<small>${pct(100 - e.yes_prob)}</small>${odds(e.no_odds)}</a></div>`;
+    return `<div class="card tin ev ${settled ? 'settled' : ''} ${phase(e, t) === 'live' ? 'live-card' : ''}">
+      <a href="#/e/${e.id}" style="text-decoration: none; color: inherit">
+        <div class="when ${st.cls}" data-status="${e.id}">${esc(st.text)}</div>
+        <div class="t">${esc(e.title)}</div>
+        ${myLine ? `<div class="mine">${myLine}</div>` : ''}
+      </a>${right}</div>`;
+  });
+
+  const empty = {
+    open: drafts.length && isAdmin() ? 'Nothing open yet. Set chances in Drafts, then publish them from Admin.' : 'No open bets right now. Check back soon!',
+    mine: 'You haven’t bet on anything yet.',
+    settled: 'Nothing settled yet.',
+    drafts: 'No drafts.',
+  }[ui.tab];
+
+  return `<div class="screen">${header()}
+    <h1 class="big">HO HO ODDS</h1>
+    <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab ${k === ui.tab ? 'on' : ''}" role="tab" aria-selected="${k === ui.tab}" data-act="tab" data-tab="${k}">${l}</button>`).join('')}</div>
+    <input class="search" id="search" type="search" placeholder="Search events" value="${esc(ui.q)}" data-bind="q" autocomplete="off">
+    <div class="list">${cards.join('') || `<div class="empty">${empty}</div>`}</div>
+  </div>${nav('markets')}`;
+}
+
+function settledLine(eid, pid) {
+  const mine = S.bets.filter((b) => b.event_id === eid && b.player_id === pid);
+  if (!mine.length) return '';
+  const staked = mine.reduce((a, b) => a + b.stake, 0);
+  const back = mine.reduce((a, b) => a + (b.returned || 0), 0);
+  const d = back - staked;
+  return `You: ${d > 0 ? '+' : d < 0 ? '−' : '±'}${fmt(Math.abs(d))}`;
+}
+
+function stockingSVG(h, side, isNone) {
+  const w = Math.round(h * 0.68);
+  const body = isNone ? '#7FA08C' : side ? '#C41E3A' : '#FFF6E6';
+  const cuff = isNone ? '#D8EBDD' : side ? '#FFF6E6' : '#C41E3A';
+  return `<svg width="${w}" height="${h}" viewBox="0 0 40 60" aria-hidden="true">
+    <path d="M7 9H28V36Q28 44 35 46Q40 47.5 40 52.5Q40 59 32 59H17Q7 59 7 48Z" fill="${body}" stroke="rgba(0,0,0,.25)" stroke-width="1"/>
+    <rect x="4" y="1" width="27" height="11" rx="3" fill="${cuff}" stroke="rgba(0,0,0,.2)" stroke-width="1"/>
+  </svg>`;
+}
+
+function mantel(e) {
+  const t = now();
+  const maxBet = (S.settings && S.settings.max_bet) || 500;
+  const rows = S.players.map((p) => ({ p, pos: position(e.id, p.id, t) }));
+  rows.sort((a, b) => (b.pos ? b.pos.stake : 0) - (a.pos ? a.pos.stake : 0) || a.p.sort - b.p.sort);
+  const stockings = rows.map(({ p, pos }) => {
+    const h = pos ? Math.round(40 + 60 * Math.sqrt(Math.min(1, pos.stake / maxBet))) : 18;
+    const lab = pos ? `<span style="color: ${pos.side ? '#FFB0BC' : '#FFF6E6'}">${pos.side ? 'YES' : 'NO'} ${fmt(pos.stake)}</span>` : '<span style="color: #BFE0CB">no bet</span>';
+    return `<div class="stk ${p.id === meId() ? 'me' : ''}"><div class="hook"></div>${stockingSVG(h, pos && pos.side, !pos)}<div class="lab"><b>${esc(p.name)}</b>${lab}</div></div>`;
+  }).join('');
+  const yes = rows.filter((r) => r.pos && r.pos.side);
+  const no = rows.filter((r) => r.pos && !r.pos.side);
+  const sum = (rs) => rs.reduce((a, r) => a + r.pos.stake, 0);
+  const none = rows.filter((r) => !r.pos).map((r) => r.p.name);
+  return `<section class="tin mantel-wrap" aria-label="Who bet what">
+    <div class="row" style="align-items: baseline"><h2 class="sec">THE MANTEL</h2><span class="muted" style="font-size: 12px; text-align: right">biggest bet on the left</span></div>
+    <div class="mantel">
+      <div class="firebox"><svg width="120" height="70" viewBox="0 0 120 70" aria-hidden="true">
+        <path d="M60 4C70 22 84 28 80 48C78 60 68 66 60 66C50 66 40 60 40 48C40 36 52 30 60 4Z" fill="#FF8A1F"/>
+        <path d="M60 24C66 36 72 40 70 52C69 59 64 62 60 62C55 62 50 59 50 52C50 44 56 40 60 24Z" fill="#FFD23F"/>
+        <path d="M34 30C40 40 46 44 44 54C43 60 38 63 34 63C29 63 26 59 26 54C26 46 31 42 34 30Z" fill="#FF6A1A"/>
+        <path d="M88 26C94 38 98 42 96 53C95 59 91 63 87 63C82 63 78 59 78 53C78 45 84 40 88 26Z" fill="#FF6A1A"/>
+        <rect x="18" y="60" width="84" height="9" rx="4" fill="#5A2E17"/></svg></div>
+      <div class="hearth"></div>
+      <div class="shelf"></div>
+      <div class="stockings">${stockings}</div>
+    </div>
+    <div class="totals"><span><b style="color: #FFB0BC">Yes ${fmt(sum(yes))}</b> (${yes.length}) · <b style="color: #FFF6E6">No ${fmt(sum(no))}</b> (${no.length})</span><span>${none.length ? esc(none.join(', ')) + (none.length === 1 ? ' hasn’t' : ' haven’t') + ' bet' : 'Everyone’s in!'}</span></div>
+  </section>`;
+}
+
+function viewEvent(id) {
+  const e = S.events.find((x) => x.id === id);
+  if (!e || (e.status === 'draft' && !isAdmin())) return `<div class="screen">${header()}<div class="empty">That event isn’t here anymore. <a href="#/">Back to markets</a></div></div>${nav('markets')}`;
+  const t = now();
+  const pid = meId();
+  const pl = me();
+  const st = statusLine(e, t);
+  const pos = position(e.id, pid, t);
+  const open = e.status === 'open';
+  const s = S.settings;
+  const room = s.max_bet - (pos ? pos.stake : 0);
+  if (pos) ui.side[id] = pos.side;
+  const side = ui.side[id];
+  const amt = ui.amt[id] ?? '';
+
+  const sideBtn = (v) => {
+    const locked = pos && pos.side !== v;
+    return `<button class="orn lg ${v ? 'yes' : 'no'} ${side === v ? 'sel' : ''}" data-act="side" data-id="${id}" data-side="${v ? 1 : 0}" ${!open || locked ? 'disabled' : ''} aria-pressed="${side === v}">
+      ${v ? 'YES' : 'NO'}<small>${pct(v ? e.yes_prob : 100 - e.yes_prob)} chance</small>pays ${odds(v ? e.yes_odds : e.no_odds)}</button>`;
+  };
+
+  let betBox = '';
+  if (open && room > 0) {
+    const chips = [s.min_bet, 50, 100, 250].filter((v, i, a) => v >= s.min_bet && v < room && a.indexOf(v) === i);
+    betBox = `<section class="card tin" style="margin-top: 12px">
+      <h2 class="sec">${pos ? 'TOP UP' : 'PLACE A BET'}</h2>
+      <label class="f" for="amt">${side === undefined ? 'Tap Yes or No above, then pick an amount' : `Coins on ${sideName(side)} (${fmt(s.min_bet)} to ${fmt(Math.min(room, pl.coins))})`}</label>
+      <input class="in" id="amt" type="number" inputmode="numeric" min="1" step="1" placeholder="How many coins?" value="${esc(amt)}" data-bind="amt" data-id="${id}">
+      <div class="chips">${chips.map((v) => `<button data-act="amt" data-id="${id}" data-v="${v}">${fmt(v)}</button>`).join('')}<button data-act="amt" data-id="${id}" data-v="${Math.min(room, pl.coins)}">Max ${fmt(Math.min(room, pl.coins))}</button></div>
+      <div class="preview" id="preview">${previewText(e, side, amt)}</div>
+      <button class="btn gold full" style="margin-top: 12px" data-act="bet" data-id="${id}" ${side === undefined ? 'disabled' : ''}>${pos ? 'ADD TO MY BET' : 'PLACE BET'}</button>
+      <div class="note">Locked in once placed. Cash out any time for a value that drops from your full stake at the start to 0 at the end. Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
+    </section>`;
+  } else if (open && pos) {
+    betBox = `<div class="note" style="margin-top: 10px">You’re at the ${fmt(s.max_bet)}-coin max for this event.</div>`;
+  }
+
+  let posBox = '';
+  if (pos) {
+    const share = pos.stake ? Math.round((pos.exit / pos.stake) * 100) : 0;
+    posBox = `<section class="card tin cream pos" style="margin-top: 12px">
+      <div><div style="font-size: 13px; font-weight: 600; color: #6A3A42">Your ${fmt(pos.stake)} on ${sideName(pos.side)} · pays ${fmt(pos.pays)} if ${sideName(pos.side)}</div>
+        <div style="font: 400 54px/0.9 var(--display); color: var(--green)"><span data-exit="${id}">${fmt(pos.exit)}</span> <span style="font-size: 22px; color: var(--ink)">TO CASH OUT</span></div>
+        <div class="bar"><div data-exitbar="${id}" style="width: ${share}%"></div></div></div>
+      <button class="orn yes" style="width: 78px; height: 78px; font-size: 21px" data-act="cashout" data-id="${id}">CASH<br>OUT</button>
+    </section>`;
+  }
+
+  const history = S.bets.filter((b) => b.event_id === id && b.player_id === pid && b.state !== 'active');
+  const histBox = history.length ? `<div class="note" style="margin-top: 10px">Earlier on this event: ${history.map((b) => `${fmt(b.stake)} on ${sideName(b.side)} → ${b.state.replace('_', ' ')} ${fmt(b.returned || 0)}`).join(' · ')}</div>` : '';
+
+  return `<div class="screen">
+    <div class="top"><a href="#/" class="chip" style="padding: 0 12px 0 6px; text-decoration: none; color: var(--cream)" aria-label="Back to markets">${icon('back', 20, 2.4)} Markets</a>
+      <span class="chip" style="border-color: transparent"><span class="av">${esc(pl.name[0])}</span>${fmt(pl.coins)} free</span></div>
+    <div class="when ${st.cls}" style="margin-top: 14px; font: 400 24px/1 var(--display); color: var(--gold)" data-status="${id}">${esc(st.text)}</div>
+    <h1 class="q">${esc(e.title)}</h1>
+    ${e.status === 'resolved' || e.status === 'cancelled' ? `<div class="card tin" style="text-align: center; font: 400 34px/1.1 var(--display)">${e.status === 'cancelled' ? 'INVALIDATED · ALL BETS REFUNDED' : `IT WAS ${e.outcome ? 'YES' : 'NO'}`}</div>` : `<div class="oddsrow">${sideBtn(true)}${sideBtn(false)}</div>
+    <div class="note" style="text-align: center; margin-top: 0">Payout is your total return per coin: 100 coins at ${odds(e.yes_odds)} gets back ${fmt(Math.floor(100 * e.yes_odds))}.</div>`}
+    ${posBox}${betBox}${histBox}
+    ${mantel(e)}
+    ${isAdmin() ? adminEventBox(e) : ''}
+  </div>${nav('markets')}`;
+}
+
+function previewText(e, side, amt) {
+  const n = parseInt(amt, 10);
+  if (side === undefined) return 'Tap a side to see what you’d win.';
+  if (!n || n <= 0) return `Every coin on ${sideName(side)} pays back <b>${odds(side ? e.yes_odds : e.no_odds)}</b> if it happens${side ? '' : ' not to happen'}.`;
+  const back = Math.floor(n * (side ? e.yes_odds : e.no_odds));
+  return `Bet <b>${fmt(n)}</b> on ${sideName(side)} → get <b>${fmt(back)}</b> back if ${sideName(side)} (that’s <b>+${fmt(back - n)}</b>). If ${sideName(!side)}, you lose ${fmt(n)}.`;
+}
+
+/* --- admin pieces */
+function oddsTriple(mode, val) {
+  const v = parseFloat(val);
+  let p = null;
+  if (mode === 'prob' && v > 0) p = v;
+  if (mode === 'yes' && v > 1) p = 100 / v;
+  if (mode === 'no' && v > 1) p = 100 - 100 / v;
+  if (p === null || p < 1 || p > 99) return null;
+  p = Math.round(p * 100) / 100;
+  return { p, y: oddsFor(p), n: oddsFor(100 - p) };
+}
+function oddsInputs(prefix, ed, e) {
+  const tr = ed.val !== undefined && ed.val !== '' ? oddsTriple(ed.mode, ed.val) : e ? { p: Number(e.yes_prob), y: Number(e.yes_odds), n: Number(e.no_odds) } : oddsTriple('prob', 50);
+  const show = (m, x) => (ed.mode === m && ed.val !== undefined ? ed.val : tr ? trim0(x) : '');
+  return `<div class="row">
+    <div><label class="f" for="${prefix}-prob">Yes chance %</label><input class="in" id="${prefix}-prob" inputmode="decimal" value="${esc(show('prob', tr && tr.p))}" data-bind="odds" data-prefix="${prefix}" data-mode="prob"></div>
+    <div><label class="f" for="${prefix}-yes">Yes pays ×</label><input class="in" id="${prefix}-yes" inputmode="decimal" value="${esc(show('yes', tr && tr.y))}" data-bind="odds" data-prefix="${prefix}" data-mode="yes"></div>
+    <div><label class="f" for="${prefix}-no">No pays ×</label><input class="in" id="${prefix}-no" inputmode="decimal" value="${esc(show('no', tr && tr.n))}" data-bind="odds" data-prefix="${prefix}" data-mode="no"></div>
+  </div><div class="note" id="${prefix}-odds-note">${tr ? `Yes ${pct(tr.p)} pays ${odds(tr.y)} · No ${pct(100 - tr.p)} pays ${odds(tr.n)} (rounded down)` : 'Chance must be 1–99%, payouts more than 1×.'}</div>`;
+}
+
+function adminEventBox(e) {
+  if (e.status === 'resolved' || e.status === 'cancelled') return '';
+  const ed = ui.edit[e.id] || (ui.edit[e.id] = { mode: 'prob' });
+  const hasBets = S.bets.some((b) => b.event_id === e.id);
+  return `<section class="card tin cream" style="margin-top: 14px">
+    <h2 class="sec" style="color: var(--red)">ADMIN</h2>
+    <label class="f" for="ed-title">Event</label><input class="in" id="ed-title" value="${esc(ed.title ?? e.title)}" data-bind="edtitle" data-id="${e.id}">
+    ${oddsInputs('ed', ed, e)}
+    <div class="row">
+      <div style="flex: 1.6"><label class="f" for="ed-start">Starts</label><input class="in" id="ed-start" type="datetime-local" value="${esc(ed.start ?? toLocalInput(e.starts_at))}" data-bind="edstart" data-id="${e.id}"></div>
+      <div><label class="f" for="ed-hours">Hours</label><input class="in" id="ed-hours" inputmode="decimal" value="${esc(ed.hours ?? trim0(e.duration_minutes / 60))}" data-bind="edhours" data-id="${e.id}"></div>
+    </div>
+    <div class="note" style="color: #6A3A42">New odds only apply to new bets. Leave Starts empty and cash-out stays at 100% until you set it.</div>
+    <div class="row" style="margin-top: 10px">
+      <button class="btn red sm" data-act="saveev" data-id="${e.id}">SAVE</button>
+      ${e.status === 'draft' ? `<button class="btn sm" style="background: var(--green); color: var(--cream)" data-act="saveev" data-id="${e.id}" data-publish="1">SAVE + PUBLISH</button>` : ''}
+    </div>
+    ${e.status === 'open' ? `<label class="f">Settle (pays out now)</label><div class="row">
+      <button class="btn red sm" data-act="resolve" data-id="${e.id}" data-v="1">IT WAS YES</button>
+      <button class="btn sm" style="background: #fff; color: var(--red-dark); border: 2px solid var(--red)" data-act="resolve" data-id="${e.id}" data-v="0">IT WAS NO</button></div>` : ''}
+    <div class="row" style="margin-top: 10px">
+      <button class="btn ghost sm" style="color: var(--ink); border-color: var(--ink)" data-act="cancelev" data-id="${e.id}">INVALIDATE</button>
+      ${!hasBets ? `<button class="btn ghost sm" style="color: var(--ink); border-color: var(--ink)" data-act="deleteev" data-id="${e.id}">DELETE</button>` : ''}
+    </div>
+  </section>`;
+}
+
+function viewCoins() {
+  const p = me();
+  const rk = ranking();
+  const idx = rk.findIndex((r) => r.id === p.id);
+  const prize = prizeFor(idx);
+  const open = inBets(p.id);
+  const mine = S.bets.filter((b) => b.player_id === p.id).sort((a, b) => new Date(b.settled_at || b.placed_at) - new Date(a.settled_at || a.placed_at));
+  const rows = mine.map((b) => {
+    const e = S.events.find((x) => x.id === b.event_id) || { title: 'Deleted event' };
+    const d = b.state === 'active' ? null : (b.returned || 0) - b.stake;
+    const label = { active: 'Open', won: 'Won', lost: 'Lost', refunded: 'Refunded', cashed_out: 'Cashed out' }[b.state];
+    const when = new Date(b.settled_at || b.placed_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return `<a class="hist" href="#/e/${b.event_id}"><div><div class="d">${when} · ${label} · ${fmt(b.stake)} on ${sideName(b.side)} at ${odds(b.odds)}</div><div class="tt">${esc(e.title)}</div></div>
+      <span class="amt" style="color: ${d === null ? 'var(--cream)' : d > 0 ? 'var(--gold)' : d < 0 ? '#FFB0BC' : 'var(--mint)'}">${d === null ? fmt(b.stake) : (d > 0 ? '+' : d < 0 ? '−' : '±') + fmt(Math.abs(d))}</span></a>`;
+  });
+  const above = idx > 0 ? rk[idx - 1] : null;
+  const below = rk[idx + 1];
+  return `<div class="screen">${header()}
+    <h1 class="big">MY COINS</h1>
+    <div class="bauble-row">
+      <div class="bauble"><span class="n">${fmt(p.coins + open)}</span><span style="font-size: 13px; font-weight: 700">coins</span></div>
+      <div style="display: flex; flex-direction: column; gap: 8px">
+        <div class="stat"><div style="color: var(--pink); font-weight: 600">Free to bet</div><div class="v">${fmt(p.coins)}</div></div>
+        <div class="stat"><div style="color: var(--pink); font-weight: 600">Hanging in bets</div><div class="v">${fmt(open)}</div></div>
+        <div class="chip" style="align-self: flex-start; height: auto; padding: 4px 12px; background: var(--green); font: 400 20px/1.2 var(--display)">${['1ST', '2ND', '3RD', '4TH', '5TH', '6TH'][idx]}${prize ? ' · ' + money(prize) + ' NOW' : ''}</div>
+      </div>
+    </div>
+    <div class="sub" style="margin-top: 12px">${above ? `${fmt(above.total - (p.coins + open))} behind ${esc(above.name)}` : 'You’re in the lead!'}${below ? ` · ${fmt(p.coins + open - below.total)} ahead of ${esc(below.name)}` : ''}. Started with ${fmt(S.settings.starting_coins)}.</div>
+    <section class="card tin" style="margin-top: 14px; padding: 10px 14px 4px"><h2 class="sec">HISTORY</h2>${rows.join('') || '<div class="empty" style="padding: 14px 0">No bets yet.</div>'}</section>
+  </div>${nav('coins')}`;
+}
+
+function viewLeaders() {
+  const rk = ranking();
+  const s = S.settings;
+  const split = s.payout_split || [];
+  return `<div class="screen">${header()}
+    <h1 class="big">LEADERS</h1>
+    <div class="sub">${Number(s.pot_usd) ? `${money(Number(s.pot_usd))} pot · top ${split.length} split it ${split.join(' / ')}` : 'Prize pot not set yet'} · ranked by coins, open bets count at their stake</div>
+    <section class="card tin" style="margin-top: 14px; padding: 6px 12px">
+      ${rk.map((r, i) => `<div class="lead ${r.id === meId() ? 'me' : ''}" style="${i === 0 ? 'border-top: 0' : ''}"><span class="rk">${i + 1}</span><span class="nm">${esc(r.name)}${r.id === meId() ? ' <span style="font-size: 12px; font-weight: 500; color: var(--mint)">you</span>' : ''}</span><span class="c">${fmt(r.total)}</span><span class="pay">${prizeFor(i) ? money(prizeFor(i)) : ''}</span></div>`).join('')}
+    </section>
+  </div>${nav('leaders')}`;
+}
+
+function viewAdmin() {
+  if (!isAdmin()) { location.hash = '#/'; return ''; }
+  const s = S.settings;
+  if (!S.pinSet) {
+    return `<div class="screen">${header()}<h1 class="big">ADMIN</h1>
+      <section class="card tin" style="margin-top: 12px"><h2 class="sec">CREATE YOUR PIN</h2>
+      <p class="sub">Pick a 4–8 digit PIN. You’ll need it to add, settle, and invalidate events.</p>
+      <input class="in" id="newpin" type="password" inputmode="numeric" autocomplete="new-password" placeholder="New PIN">
+      <button class="btn gold full" style="margin-top: 12px" data-act="setpin">SAVE PIN</button></section></div>${nav('admin')}`;
+  }
+  if (!pin()) {
+    return `<div class="screen">${header()}<h1 class="big">ADMIN</h1>
+      <section class="card tin" style="margin-top: 12px"><h2 class="sec">UNLOCK</h2>
+      <label class="f" for="pinin">Admin PIN</label><input class="in" id="pinin" type="password" inputmode="numeric" autocomplete="current-password">
+      <button class="btn gold full" style="margin-top: 12px" data-act="unlock">UNLOCK</button>
+      <div class="note">This phone will remember the PIN until you lock it again.</div></section></div>${nav('admin')}`;
+  }
+  const drafts = S.events.filter((e) => e.status === 'draft').length;
+  const unscheduled = S.events.filter((e) => !e.starts_at && (e.status === 'draft' || e.status === 'open')).length;
+  const ne = ui.newEv;
+  return `<div class="screen">${header()}<h1 class="big">ADMIN</h1>
+    <section class="card tin" style="margin-top: 12px"><h2 class="sec">NEW EVENT</h2>
+      <label class="f" for="ne-title">What might happen?</label><input class="in" id="ne-title" value="${esc(ne.title || '')}" data-bind="netitle" placeholder="Dad falls asleep before the movie ends">
+      ${oddsInputs('ne', ne, null)}
+      <div class="row"><div style="flex: 1.6"><label class="f" for="ne-start">Starts (optional)</label><input class="in" id="ne-start" type="datetime-local" value="${esc(ne.start || '')}" data-bind="nestart"></div>
+      <div><label class="f" for="ne-hours">Hours</label><input class="in" id="ne-hours" inputmode="decimal" value="${esc(ne.hours ?? '6')}" data-bind="nehours"></div></div>
+      <div class="row" style="margin-top: 12px"><button class="btn gold sm" data-act="newev" data-publish="1">ADD + PUBLISH</button><button class="btn ghost sm" data-act="newev">SAVE AS DRAFT</button></div>
+    </section>
+
+    <section class="card tin" style="margin-top: 12px"><h2 class="sec">DRAFTS</h2>
+      <p class="sub" style="color: var(--mint)">${drafts} draft${drafts === 1 ? '' : 's'}. Set each one’s chance from its page (Markets → Drafts tab), then publish.</p>
+      <button class="btn gold full" data-act="publish" ${drafts ? '' : 'disabled'}>PUBLISH ALL ${drafts} DRAFTS</button>
+    </section>
+
+    <section class="card tin" style="margin-top: 12px"><h2 class="sec">SCHEDULE</h2>
+      <p class="sub" style="color: var(--mint)">Give all ${unscheduled} events without a start time the same start and length.</p>
+      <div class="row"><div style="flex: 1.6"><label class="f" for="sc-start">Starts</label><input class="in" id="sc-start" type="datetime-local"></div>
+      <div><label class="f" for="sc-hours">Hours</label><input class="in" id="sc-hours" inputmode="decimal" value="6"></div></div>
+      <button class="btn gold full" style="margin-top: 12px" data-act="schedule" ${unscheduled ? '' : 'disabled'}>SET TIME FOR ${unscheduled}</button>
+    </section>
+
+    <section class="card tin" style="margin-top: 12px"><h2 class="sec">GAME SETTINGS</h2>
+      <div class="row"><div><label class="f" for="st-start">Starting coins</label><input class="in" id="st-start" inputmode="numeric" value="${s.starting_coins}"></div>
+      <div><label class="f" for="st-pot">Pot ($)</label><input class="in" id="st-pot" inputmode="decimal" value="${trim0(s.pot_usd)}"></div></div>
+      <div class="row"><div><label class="f" for="st-min">Min bet</label><input class="in" id="st-min" inputmode="numeric" value="${s.min_bet}"></div>
+      <div><label class="f" for="st-max">Max per event</label><input class="in" id="st-max" inputmode="numeric" value="${s.max_bet}"></div></div>
+      <label class="f" for="st-split">Prize split for 1st / 2nd / 3rd (%)</label><input class="in" id="st-split" value="${(s.payout_split || []).join(' / ')}">
+      <button class="btn gold full" style="margin-top: 12px" data-act="settings">SAVE SETTINGS</button>
+      <div class="note">Changing starting coins only affects a reset. Max per event includes top-ups.</div>
+    </section>
+
+    <section class="card tin" style="margin-top: 12px"><h2 class="sec">PIN + RESET</h2>
+      <div class="row"><div><label class="f" for="pin-new">New PIN</label><input class="in" id="pin-new" type="password" inputmode="numeric" autocomplete="new-password"></div>
+      <div style="flex: none; align-self: flex-end"><button class="btn ghost sm" data-act="changepin">CHANGE</button></div></div>
+      <div class="row" style="margin-top: 12px"><button class="btn ghost sm" data-act="lock">LOCK ADMIN</button><button class="btn sm" style="background: var(--red-dark); color: var(--cream)" data-act="reset">RESET GAME</button></div>
+      <div class="note">Reset deletes every bet, puts everyone back to ${fmt(s.starting_coins)} coins, and reopens settled events.</div>
+    </section>
+  </div>${nav('admin')}`;
+}
+
+function modal() {
+  const m = ui.modal;
+  if (!m) return '';
+  return `<div class="scrim" data-act="modal-close"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="mt" data-stop="1">
+    <h3 id="mt">${esc(m.title)}</h3><p>${m.html}</p>
+    ${m.settle ? settleBody(m.settle) : ''}
+    ${m.input ? `<input class="in" id="modal-in" placeholder="${esc(m.input)}" autocomplete="off" style="margin-bottom: 12px">` : ''}
+    <div class="row"><button class="btn ghost" data-act="modal-close">CANCEL</button><button class="btn gold" data-act="modal-ok">${esc(m.ok)}</button></div>
+  </div></div>`;
+}
+function settleBody(st) {
+  const t = now();
+  const e = S.events.find((x) => x.id === st.id);
+  const recent = lots(st.id).filter((b) => t - new Date(b.placed_at).getTime() < RECENT_MIN * 60000)
+    .sort((a, b) => new Date(b.placed_at) - new Date(a.placed_at));
+  const rows = recent.map((b) => {
+    const ago = (t - new Date(b.placed_at).getTime()) / 60000;
+    const refund = ago < st.mins;
+    const name = (S.players.find((p) => p.id === b.player_id) || {}).name || b.player_id;
+    const result = refund ? `refund ${fmt(b.stake)}` : b.side === st.yes ? `wins ${fmt(Math.floor(b.stake * b.odds))}` : 'loses';
+    return `<div class="srow ${refund ? 'refund' : ''}"><span><b>${esc(name)}</b> ${fmt(b.stake)} on ${sideName(b.side)}</span>
+      <span class="ago">${ago < 1 ? '<1' : Math.floor(ago)}m ago</span><span class="res">${refund ? 'REFUND' : result.toUpperCase()}</span></div>`;
+  }).join('');
+  const nRefund = recent.filter((b) => (t - new Date(b.placed_at).getTime()) / 60000 < st.mins).length;
+  const total = lots(st.id).length;
+  return `<label class="f" for="refund-min" style="margin-top: 0">Refund bets placed in the last <b id="refund-label" style="color: var(--gold)">${st.mins} min</b></label>
+    <input id="refund-min" class="slider" type="range" min="0" max="${REFUND_MAX_MIN}" step="1" value="${st.mins}">
+    <div class="note" style="margin-top: 2px; display: flex; justify-content: space-between"><span>0 min</span><span>${REFUND_MAX_MIN} min</span></div>
+    <div class="slist">${rows || `<div class="note" style="padding: 8px 0">No bets in the last ${RECENT_MIN} minutes.</div>`}</div>
+    <p class="note" style="margin: 8px 0 14px">${nRefund} of ${total} open bet${total === 1 ? '' : 's'} will be refunded. Bets from the last ${RECENT_MIN} minutes are listed.</p>`;
+}
+function confirmSheet(title, html, ok, fn, input) { ui.modal = { title, html, ok, fn, input }; render(); if (input) setTimeout(() => { const el = document.getElementById('modal-in'); el && el.focus(); }, 30); }
+
+/* ------------------------------------------------------------ render */
+function render() {
+  if (!S.loaded) return;
+  const a = document.activeElement;
+  const fid = a && a.id && app.contains(a) ? a.id : null;
+  const sel = fid && typeof a.selectionStart === 'number' ? [a.selectionStart, a.selectionEnd] : null;
+  const y = window.scrollY;
+  const r = route();
+  let html;
+  if (!me()) html = viewPicker();
+  else if (r.name === 'e' && r.id) html = viewEvent(r.id);
+  else if (r.name === 'coins') html = viewCoins();
+  else if (r.name === 'leaders') html = viewLeaders();
+  else if (r.name === 'admin') html = viewAdmin();
+  else html = viewMarkets();
+  app.innerHTML = html + modal();
+  if (render._route === location.hash) window.scrollTo(0, y); else window.scrollTo(0, 0);
+  render._route = location.hash;
+  if (fid) {
+    const el = document.getElementById(fid);
+    if (el) { el.focus({ preventScroll: true }); if (sel) try { el.setSelectionRange(sel[0], sel[1]); } catch (_) {} }
+  }
+}
+
+function tick() {
+  if (!S.loaded || ui.modal) return;
+  const t = now();
+  let needRender = false;
+  app.querySelectorAll('[data-status]').forEach((el) => {
+    const e = S.events.find((x) => x.id === Number(el.dataset.status));
+    if (!e) return;
+    const st = statusLine(e, t);
+    if (el.textContent !== st.text) {
+      if (/^LIVE/.test(st.text) !== /^LIVE/.test(el.textContent)) needRender = true;
+      el.textContent = st.text;
+    }
+  });
+  app.querySelectorAll('[data-exit]').forEach((el) => {
+    const pos = position(Number(el.dataset.exit), meId(), t);
+    if (pos) el.textContent = fmt(pos.exit);
+  });
+  app.querySelectorAll('[data-exitbar]').forEach((el) => {
+    const pos = position(Number(el.dataset.exitbar), meId(), t);
+    if (pos && pos.stake) el.style.width = Math.round((pos.exit / pos.stake) * 100) + '%';
+  });
+  if (needRender && !(document.activeElement && document.activeElement.tagName === 'INPUT')) render();
+}
+
+/* ------------------------------------------------------------ events */
+app.addEventListener('input', (ev) => {
+  const el = ev.target;
+  if (el.id === 'refund-min' && ui.modal && ui.modal.settle) {
+    ui.modal.settle.mins = Number(el.value);
+    const sheet = el.closest('.sheet');
+    const holder = document.createElement('div');
+    holder.innerHTML = settleBody(ui.modal.settle);
+    sheet.querySelector('.slist').replaceWith(holder.querySelector('.slist'));
+    sheet.querySelector('#refund-label').textContent = `${el.value} min`;
+    const notes = sheet.querySelectorAll('p.note');
+    notes[notes.length - 1].replaceWith(holder.querySelector('p.note'));
+    return;
+  }
+  const b = el.dataset.bind;
+  if (!b) return;
+  const id = Number(el.dataset.id);
+  if (b === 'q') { ui.q = el.value; render(); return; }
+  if (b === 'amt') {
+    ui.amt[id] = el.value;
+    const e = S.events.find((x) => x.id === id);
+    const p = document.getElementById('preview');
+    if (p && e) p.innerHTML = previewText(e, ui.side[id], el.value);
+    return;
+  }
+  if (b === 'odds') {
+    const target = el.dataset.prefix === 'ne' ? ui.newEv : (ui.edit[route().id] ||= { mode: 'prob' });
+    target.mode = el.dataset.mode; target.val = el.value;
+    const tr = oddsTriple(target.mode, target.val);
+    const pre = el.dataset.prefix;
+    ['prob', 'yes', 'no'].forEach((m) => {
+      if (m === target.mode) return;
+      const inp = document.getElementById(`${pre}-${m}`);
+      if (inp) inp.value = tr ? trim0(m === 'prob' ? tr.p : m === 'yes' ? tr.y : tr.n) : '';
+    });
+    const note = document.getElementById(`${pre}-odds-note`);
+    if (note) note.textContent = tr ? `Yes ${pct(tr.p)} pays ${odds(tr.y)} · No ${pct(100 - tr.p)} pays ${odds(tr.n)} (rounded down)` : 'Chance must be 1–99%, payouts more than 1×.';
+    return;
+  }
+  const ed = (ui.edit[id] ||= { mode: 'prob' });
+  if (b === 'edtitle') ed.title = el.value;
+  if (b === 'edstart') ed.start = el.value;
+  if (b === 'edhours') ed.hours = el.value;
+  if (b === 'netitle') ui.newEv.title = el.value;
+  if (b === 'nestart') ui.newEv.start = el.value;
+  if (b === 'nehours') ui.newEv.hours = el.value;
+});
+
+app.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && ev.target.id === 'pinin') act('unlock');
+  if (ev.key === 'Enter' && ev.target.id === 'amt') act('bet', { id: route().id });
+  if (ev.key === 'Escape' && ui.modal) { ui.modal = null; render(); }
+});
+
+app.addEventListener('click', (ev) => {
+  const el = ev.target.closest('[data-act]');
+  if (!el) return;
+  if (el.dataset.act === 'modal-close' && ev.target.closest('[data-stop]') && !ev.target.closest('button')) return;
+  if (el.dataset.act !== 'preside') ev.preventDefault(); // preside links still navigate
+  act(el.dataset.act, el.dataset);
+});
+
+function editPayload(prefix, ed, e) {
+  const tr = ed.val !== undefined && ed.val !== '' ? oddsTriple(ed.mode, ed.val) : null;
+  if (ed.val !== undefined && ed.val !== '' && !tr) { toast('Chance must be 1–99%, payouts more than 1×.', true); return null; }
+  const hours = parseFloat(prefix === 'ne' ? ed.hours ?? '6' : ed.hours ?? e.duration_minutes / 60);
+  if (!(hours > 0)) { toast('Hours must be more than 0.', true); return null; }
+  const startVal = prefix === 'ne' ? ed.start : ed.start ?? toLocalInput(e.starts_at);
+  return {
+    p_yes_prob: tr ? tr.p : null, p_yes_odds: null, p_no_odds: null,
+    p_starts_at: fromLocalInput(startVal),
+    p_duration_minutes: Math.round(hours * 60),
+  };
+}
+
+async function act(a, d = {}) {
+  const id = d.id ? Number(d.id) : null;
+  switch (a) {
+    case 'pick': localStorage.setItem('santa_player', d.id); location.hash = '#/'; render(); break;
+    case 'switch':
+      confirmSheet('Switch player?', 'Pick a different name on the next screen.', 'SWITCH', () => { localStorage.removeItem('santa_player'); location.hash = '#/'; });
+      break;
+    case 'tab': ui.tab = d.tab; render(); break;
+    case 'preside': ui.side[id] = d.side === '1'; break;
+    case 'side': ui.side[id] = d.side === '1'; render(); break;
+    case 'amt': ui.amt[id] = String(d.v); render(); break;
+    case 'bet': {
+      const e = S.events.find((x) => x.id === id);
+      const side = ui.side[id];
+      const n = parseInt(ui.amt[id], 10);
+      if (side === undefined) return toast('Tap Yes or No first.', true);
+      if (!n || n <= 0) return toast('Enter how many coins to bet.', true);
+      const back = Math.floor(n * (side ? e.yes_odds : e.no_odds));
+      confirmSheet(`${fmt(n)} on ${sideName(side).toUpperCase()}?`, `If ${sideName(side)}, you get <b>${fmt(back)}</b> back. This is locked in, but you can cash out early for less.`, 'BET', async () => {
+        const r = await rpc('place_bet', { p_player: meId(), p_event: id, p_side: side, p_stake: n }, `Bet placed! ${fmt(n)} on ${sideName(side)}.`);
+        if (r) { ui.amt[id] = ''; render(); }
+      });
+      break;
+    }
+    case 'cashout': {
+      const pos = position(id, meId());
+      if (!pos) return;
+      confirmSheet(`Cash out for ${fmt(pos.exit)}?`, `You put in ${fmt(pos.stake)}. You’ll get <b>${fmt(pos.exit)}</b> back now and give up the chance at ${fmt(pos.pays)}.`, 'CASH OUT', () =>
+        rpc('cash_out', { p_player: meId(), p_event: id }, (v) => `Cashed out ${fmt(v)} coins.`));
+      break;
+    }
+    case 'unlock': {
+      const v = (document.getElementById('pinin') || {}).value || '';
+      const { error } = await sb.rpc('admin_verify', { p_pin: v });
+      if (error) return toast('Wrong admin PIN.', true);
+      localStorage.setItem('santa_admin_pin', v); toast('Admin unlocked.'); render();
+      break;
+    }
+    case 'setpin': {
+      const v = (document.getElementById('newpin') || {}).value || '';
+      const r = await rpc('set_admin_pin', { p_old: null, p_new: v }, 'PIN saved.');
+      if (r) { localStorage.setItem('santa_admin_pin', v); S.pinSet = true; render(); }
+      break;
+    }
+    case 'changepin': {
+      const v = (document.getElementById('pin-new') || {}).value || '';
+      const r = await rpc('set_admin_pin', { p_old: pin(), p_new: v }, 'PIN changed.');
+      if (r) { localStorage.setItem('santa_admin_pin', v); render(); }
+      break;
+    }
+    case 'lock': localStorage.removeItem('santa_admin_pin'); render(); break;
+    case 'saveev': {
+      const e = S.events.find((x) => x.id === id);
+      const ed = ui.edit[id] || {};
+      const p = editPayload('ed', ed, e);
+      if (!p) return;
+      const r = await rpc('admin_save_event', { p_pin: pin(), p_id: id, p_title: ed.title ?? null, ...p, p_status: d.publish ? 'open' : null }, d.publish ? 'Saved and published.' : 'Saved.');
+      if (r) { delete ui.edit[id]; render(); }
+      break;
+    }
+    case 'newev': {
+      const ne = ui.newEv;
+      if (!ne.title || !ne.title.trim()) return toast('Give the event a name.', true);
+      const p = editPayload('ne', ne, null);
+      if (!p) return;
+      if (p.p_yes_prob === null) p.p_yes_prob = 50;
+      const r = await rpc('admin_save_event', { p_pin: pin(), p_id: null, p_title: ne.title.trim(), ...p, p_status: d.publish ? 'open' : 'draft' }, d.publish ? 'Event added.' : 'Draft saved.');
+      if (r) { ui.newEv = { mode: 'prob' }; render(); }
+      break;
+    }
+    case 'publish': rpc('admin_publish_drafts', { p_pin: pin() }, (n) => `Published ${n} events.`); break;
+    case 'schedule': {
+      const start = fromLocalInput(document.getElementById('sc-start').value);
+      const hours = parseFloat(document.getElementById('sc-hours').value);
+      if (!start || !(hours > 0)) return toast('Pick a start time and hours.', true);
+      rpc('admin_schedule_unscheduled', { p_pin: pin(), p_starts_at: start, p_duration_minutes: Math.round(hours * 60) }, (n) => `Set the time for ${n} events.`);
+      break;
+    }
+    case 'settings': {
+      const g = (x) => document.getElementById(x).value;
+      const split = g('st-split').split(/[^0-9.]+/).filter(Boolean).map((x) => parseInt(x, 10));
+      rpc('admin_save_settings', { p_pin: pin(), p_starting: parseInt(g('st-start'), 10), p_min: parseInt(g('st-min'), 10), p_max: parseInt(g('st-max'), 10), p_pot: parseFloat(g('st-pot')) || 0, p_split: split }, 'Settings saved.');
+      break;
+    }
+    case 'resolve': {
+      const e = S.events.find((x) => x.id === id);
+      const yes = d.v === '1';
+      ui.modal = {
+        title: `Settle as ${yes ? 'YES' : 'NO'}?`,
+        html: `“${esc(e.title)}”. Open bets get paid out now. This can’t be undone.`,
+        ok: `IT WAS ${yes ? 'YES' : 'NO'}`,
+        settle: { id, yes, mins: REFUND_DEFAULT_MIN },
+        fn: () => rpc('admin_resolve', { p_pin: pin(), p_event: id, p_outcome: yes, p_refund_minutes: ui.lastSettleMins }, `Settled as ${yes ? 'Yes' : 'No'}.`),
+      };
+      render();
+      break;
+    }
+    case 'cancelev': {
+      const e = S.events.find((x) => x.id === id);
+      confirmSheet('Invalidate this event?', `“${esc(e.title)}” will be cancelled and every open bet refunded.`, 'INVALIDATE', () =>
+        rpc('admin_cancel', { p_pin: pin(), p_event: id }, 'Invalidated. Everyone got their coins back.'));
+      break;
+    }
+    case 'deleteev':
+      confirmSheet('Delete this event?', 'Nobody has bet on it, so it will just disappear.', 'DELETE', async () => {
+        const r = await rpc('admin_delete_event', { p_pin: pin(), p_event: id }, 'Deleted.');
+        if (r) location.hash = '#/';
+      });
+      break;
+    case 'reset':
+      confirmSheet('Reset the whole game?', 'Deletes every bet and puts everyone back to the starting coins. Type RESET to confirm.', 'RESET', () =>
+(typed) =>
+        rpc('admin_reset_game', { p_pin: pin(), p_confirm: typed }, 'Game reset.'), 'Type RESET');
+      break;
+    case 'modal-close': ui.modal = null; render(); break;
+    case 'modal-ok': {
+      const m = ui.modal;
+      if (!m) return;
+      const inputVal = m.input ? ((document.getElementById('modal-in') || {}).value || '') : null;
+      if (m.settle) ui.lastSettleMins = m.settle.mins;
+      ui.modal = null;
+      render();
+      await m.fn(inputVal);
+      break;
+    }
+  }
+}
+
+/* ------------------------------------------------------------ boot */
+async function boot() {
+  try {
+    await Promise.all([load(), syncClock()]);
+    const { data } = await sb.rpc('admin_pin_is_set');
+    S.pinSet = data !== false;
+    render();
+  } catch (e) {
+    console.error(e);
+    app.innerHTML = `<div class="screen"><div class="brand">SANTA MARKET</div><h1 class="big">UH OH</h1><p class="sub">Couldn’t load the game. Check your connection and try again.</p><button class="btn gold" onclick="location.reload()">TRY AGAIN</button></div>`;
+    return;
+  }
+  window.addEventListener('hashchange', render);
+  sb.channel('santa').on('postgres_changes', { event: '*', schema: 'public' }, scheduleReload).subscribe();
+  setInterval(tick, 1000);
+  setInterval(scheduleReload, 30000);
+  setInterval(syncClock, 300000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncClock(); scheduleReload(); } });
+}
+boot();
