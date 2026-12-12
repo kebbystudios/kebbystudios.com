@@ -347,25 +347,26 @@ function sockLeg() {
   sockLeg.v = Math.min(40, Math.max(30, Math.ceil(widest + 6) - 4)); // cuff = leg + 4
   return sockLeg.v;
 }
-// Leg runs x 0..32 in the viewBox; the toe pokes out to 44. f is 0..1.
+// Round-toe stocking: the leg runs x 0..32 in the viewBox and the round toe
+// bulges out to x 47.5. f is 0..1.
 function sockSize(f) {
   const leg = sockLeg(), k = leg / 32, L = Math.round(32 * f);
-  return { leg, k, L, w: Math.round(44 * k), h: Math.round((53 + L) * k) };
+  return { leg, k, L, w: Math.round(48.5 * k), h: Math.round((57 + L) * k) };
 }
 function stockingSVG(f, side, uid) {
   const { k, L, w, h } = sockSize(f);
   const body = side ? '#C41E3A' : '#FFF6E6';
   const band = side ? '#FFF6E6' : '#C41E3A';
-  const P = `M0 0H32V${30 + L}Q32 ${38 + L} 38 ${40 + L}Q44 ${42 + L} 44 ${47 + L}Q44 ${53 + L} 36 ${53 + L}H11Q0 ${53 + L} 0 ${42 + L}Z`;
+  const P = `M0 0H32V${30 + L}C32 ${35 + L} 34 ${37 + L} 38 ${37 + L}A9.5 9.5 0 0 1 38 ${56 + L}H12Q0 ${56 + L} 0 ${44 + L}Z`;
   // shift right so the leg (not the leg + toe) sits under the name tag
-  return `<svg class="sock" width="${w}" height="${h}" viewBox="-.5 -.5 45 ${54 + L}" style="left: ${(6 * k).toFixed(1)}px" aria-hidden="true"><defs>
+  return `<svg class="sock" width="${w}" height="${h}" viewBox="-.5 -.5 48.5 ${57 + L}" style="left: ${(7.75 * k).toFixed(1)}px" aria-hidden="true"><defs>
     <clipPath id="c${uid}"><path d="${P}"/></clipPath>
     <pattern id="z${uid}" width="6" height="5" patternUnits="userSpaceOnUse"><path d="M0 4L3 1L6 4" fill="none" stroke="${band}" stroke-width="1.3"/></pattern>
     <pattern id="d${uid}" width="5" height="5" patternUnits="userSpaceOnUse"><rect x="2" y="2" width="1.4" height="1.4" fill="${band}"/></pattern></defs>
     <path d="${P}" fill="${body}" stroke="rgba(0,0,0,.25)" stroke-width="1"/>
-    <g clip-path="url(#c${uid})"><rect x="0" y="6" width="45" height="5" fill="url(#z${uid})"/><rect x="0" y="13" width="45" height="${9 + Math.round(L * 0.4)}" fill="url(#d${uid})" opacity=".8"/>
+    <g clip-path="url(#c${uid})"><rect x="0" y="6" width="49" height="5" fill="url(#z${uid})"/><rect x="0" y="13" width="49" height="${9 + Math.round(L * 0.4)}" fill="url(#d${uid})" opacity=".8"/>
       <g transform="translate(16 ${29 + Math.round(L * 0.7)})" stroke="${band}" stroke-width="1.5" stroke-linecap="round"><path d="M0 -5V5M-5 0H5M-3.5 -3.5L3.5 3.5M3.5 -3.5L-3.5 3.5"/></g>
-      <rect x="0" y="${41 + L}" width="45" height="5" fill="url(#z${uid})"/></g></svg>`;
+      <rect x="0" y="${43 + L}" width="49" height="5" fill="url(#z${uid})"/></g></svg>`;
 }
 // No bet yet: a tiny plain red-and-white stocking, nothing else.
 const tinySock = () => `<svg class="sock" width="13" height="18" viewBox="-5 1 45 59" aria-hidden="true"><path d="M7 9H28V36Q28 44 35 46Q40 47.5 40 52.5Q40 59 32 59H17Q7 59 7 48Z" fill="#C41E3A" stroke="rgba(0,0,0,.25)" stroke-width="1.5"/><rect x="4" y="1" width="27" height="12" rx="3" fill="#FFF6E6"/></svg>`;
@@ -1343,7 +1344,7 @@ async function celebrate(pid, oldH, oldMH) {
     return;
   }
   const r = svg.getBoundingClientRect();
-  const tx = r.left + r.width * (16 / 44), ty = r.top + 2;
+  const tx = r.left + r.width * (16.5 / 48.5), ty = r.top + 2;
   for (let i = 0; i < N; i++) {
     const c = document.createElement('div');
     c.className = 'flycoin';
