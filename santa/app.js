@@ -144,7 +144,8 @@ const ICON = {
   back: '<path d="m15 18-6-6 6-6"/>',
 };
 // The coin: gold disc, darker rim, embossed star. Used wherever coins show.
-const coin = (s = 16) => `<svg class="coin" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#C9A13A"/><circle cx="12" cy="12" r="9" fill="#F6C344"/><circle cx="12" cy="12" r="7.2" fill="none" stroke="#C9A13A" stroke-width="1"/><path d="M12 6.6l1.55 3.3 3.6.42-2.66 2.47.7 3.56L12 14.6l-3.19 1.75.7-3.56-2.66-2.47 3.6-.42z" fill="#E0AE2E" stroke="#B88A1F" stroke-width=".6" stroke-linejoin="round"/></svg>`;
+// Chocolate gelt: foil coin with a crinkled edge and a pressed tree.
+const coin = (s = 16) => `<svg class="coin" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true"><path d="M23.60 12.00L22.33 13.16L23.31 14.58L21.82 15.43L22.45 17.03L20.81 17.53L21.07 19.23L19.35 19.35L19.23 21.07L17.53 20.81L17.03 22.45L15.43 21.82L14.58 23.31L13.16 22.33L12.00 23.60L10.84 22.33L9.42 23.31L8.57 21.82L6.97 22.45L6.47 20.81L4.77 21.07L4.65 19.35L2.93 19.23L3.19 17.53L1.55 17.03L2.18 15.43L0.69 14.58L1.67 13.16L0.40 12.00L1.67 10.84L0.69 9.42L2.18 8.57L1.55 6.97L3.19 6.47L2.93 4.77L4.65 4.65L4.77 2.93L6.47 3.19L6.97 1.55L8.57 2.18L9.42 0.69L10.84 1.67L12.00 0.40L13.16 1.67L14.58 0.69L15.43 2.18L17.03 1.55L17.53 3.19L19.23 2.93L19.35 4.65L21.07 4.77L20.81 6.47L22.45 6.97L21.82 8.57L23.31 9.42L22.33 10.84Z" fill="#C9A13A"/><circle cx="12" cy="12" r="9.4" fill="#F2BE3A"/><path d="M5 9.5A7.6 7.6 0 0 1 11 4.6" stroke="#FFE6A0" stroke-width="1.4" stroke-linecap="round" fill="none"/><circle cx="12" cy="12" r="7.4" fill="none" stroke="#D29F27" stroke-width=".9" stroke-dasharray="1.2 1"/><path d="M12 6.2L15.4 11.2H13.8L16.4 15.3H7.6L10.2 11.2H8.6Z" fill="#D29F27"/><rect x="11.1" y="15.3" width="1.8" height="2" fill="#B8861C"/></svg>`;
 const icon = (n, s = 24, w = 1.8) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
 
 function toast(msg, err = false) {
@@ -436,7 +437,7 @@ function previewText(e, side, amt) {
   if (!n || n <= 0) return `Pick an amount. Every coin on ${sideName(side)} pays back <b>${odds(x)}</b> if it ${side ? 'happens' : 'doesn’t happen'}.`;
   const back = Math.floor(n * x);
   const S1 = sideName(side).toUpperCase(), S2 = sideName(!side).toUpperCase();
-  return `<div class="eq"><span class="stake">${fmt(n)}${coin(20)}</span><i>×</i><span class="${side ? 'oy' : 'on'}">${odds(x).replace('×', '')}</span><i>=</i><span class="back">${fmt(back)}${coin(22)}</span></div>
+  return `<div class="eq"><span class="stake">${fmt(n)}${coin(20)}</span><i>×</i><span class="${side ? 'oy' : 'on'}">${trim0(x)}</span><i>=</i><span class="back">${fmt(back)}${coin(22)}</span></div>
     <div class="eqt">If <b class="${side ? 'sy' : 'sn'}">${S1}</b>, you win <b>${fmt(back - n)} more</b> than you put in.<br><span>If ${S2}, you lose the ${fmt(n)} you put in.</span></div>`;
 }
 
