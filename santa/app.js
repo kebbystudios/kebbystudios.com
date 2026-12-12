@@ -76,7 +76,6 @@ function position(eid, pid, t = now()) {
 // Before an event starts, selling back returns everything you put in, so it is called a refund.
 // Cash out only means selling back after the start, while the value is dropping.
 const isRefundTime = (e, t = now()) => ['upcoming', 'unscheduled'].includes(phase(e, t));
-const exitWord = (e, t = now()) => (isRefundTime(e, t) ? 'refund' : 'cash out');
 // A bet that came back in full: refunded at settle or invalidation, or sold back before its event started.
 function fullRefund(b) {
   if (b.state === 'refunded') return true;
@@ -293,7 +292,7 @@ function viewMarkets() {
     const pos = position(e.id, pid, t);
     const settled = e.status === 'resolved' || e.status === 'cancelled';
     const myLine = pos
-      ? `You: ${fmt(pos.stake)} on ${sideName(pos.side)} · ${canCashOut(e, t) ? `${exitWord(e, t)} <span data-exit="${e.id}">${fmt(pos.exit)}</span>` : 'locked till settled'}`
+      ? `You: ${fmt(pos.stake)} on ${sideName(pos.side)}${isRefundTime(e, t) ? '' : ` · ${canCashOut(e, t) ? `cash out <span data-exit="${e.id}">${fmt(pos.exit)}</span>` : 'locked till settled'}`}`
       : settled ? settledLine(e.id, pid) : '';
     const right = settled
       ? `<div class="orn ${e.outcome ? 'yes' : 'no'}" aria-hidden="true">${e.status === 'cancelled' ? 'VOID' : e.outcome ? 'YES' : 'NO'}</div>`
