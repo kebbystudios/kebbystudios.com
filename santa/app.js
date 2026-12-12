@@ -146,7 +146,7 @@ const ICON = {
 };
 // The coin: gold disc, darker rim, embossed star. Used wherever coins show.
 // Chocolate gelt: foil coin with a crinkled edge and a pressed tree.
-const COIN_SRC = 'coin.png?v=2';
+const COIN_SRC = 'coin.png?v=3';
 const coinURL = () => COIN_SRC;
 const coin = (s = 16) => `<img class="coin" src="${COIN_SRC}" width="${s}" height="${s}" alt="" aria-hidden="true" draggable="false">`;
 const icon = (n, s = 24, w = 1.8) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
