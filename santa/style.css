@@ -307,3 +307,17 @@ html[data-vt=back]::view-transition-new(root) { animation: vt-in-l 320ms cubic-b
 .hist-light .hist .amt.down { color: var(--red-deep); }
 .hist-light .hist .amt.even { color: #6A3A42; }
 .hist-light .empty { color: #6A3A42; }
+
+/* Winnings C: coin equation */
+.chips button.on { background: var(--gold); color: var(--red-dark); }
+.preview .eq { display: flex; align-items: center; justify-content: center; gap: 8px; font: 400 30px/1 var(--display); }
+.preview .eq span { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border-radius: 10px; }
+.preview .eq .stake { background: var(--green); }
+.preview .eq .oy { background: var(--red); }
+.preview .eq .on { background: var(--cream); color: var(--red-dark); }
+.preview .eq .back { background: var(--gold); color: var(--red-dark); font-size: 34px; }
+.preview .eq i { font-style: normal; font-size: 26px; color: var(--mint); }
+.preview .eqt { margin-top: 8px; text-align: center; font-size: 14px; line-height: 1.45; }
+.preview .eqt span { color: var(--mint); }
+.preview .eqt .sy { color: #FFB0BC; }
+.preview .eqt .sn { color: var(--cream); }

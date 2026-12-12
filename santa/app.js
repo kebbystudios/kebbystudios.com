@@ -381,14 +381,14 @@ function viewEvent(id) {
   let betBox = '';
   if (open && room > 0) {
     const cap = Math.min(room, pl.coins);
-    const chips = [10, 25, 50, 75].filter((v) => v > s.min_bet && v < cap);
+    const chips = [...new Set([s.min_bet, 10, 25, 50, 75, cap])].filter((v) => v >= s.min_bet && v <= cap).sort((a, b) => a - b);
+    if (amt && !chips.includes(Number(amt))) ui.amt[id] = '';
     betBox = `<section class="card tin" style="margin-top: 12px">
       <h2 class="sec">${pos ? 'TOP UP' : 'PLACE A BET'}</h2>
-      <label class="f" for="amt">${side === undefined ? 'Tap Yes or No above, then pick an amount' : `Coins on ${sideName(side)} (${fmt(s.min_bet)} to ${fmt(Math.min(room, pl.coins))})`}</label>
-      <input class="in" id="amt" type="number" inputmode="numeric" min="1" step="1" placeholder="How many coins?" value="${esc(amt)}" data-bind="amt" data-id="${id}">
-      <div class="chips">${s.min_bet < cap ? `<button data-act="amt" data-id="${id}" data-v="${s.min_bet}"><small>MIN</small> ${fmt(s.min_bet)}</button>` : ''}${chips.map((v) => `<button data-act="amt" data-id="${id}" data-v="${v}">${fmt(v)}</button>`).join('')}<button data-act="amt" data-id="${id}" data-v="${cap}"><small>MAX</small> ${fmt(cap)}</button></div>
-      <div class="preview" id="preview">${previewText(e, side, amt)}</div>
-      <button class="btn gold full" style="margin-top: 12px" data-act="bet" data-id="${id}" ${side === undefined ? 'disabled' : ''}>${pos ? 'ADD TO MY BET' : 'PLACE BET'}</button>
+      <div class="f" id="amt-l">${side === undefined ? 'Tap Yes or No above, then pick an amount' : `How many coins on ${sideName(side)}?`}</div>
+      <div class="chips" role="group" aria-labelledby="amt-l">${chips.map((v) => `<button data-act="amt" data-id="${id}" data-v="${v}" class="${String(v) === String(ui.amt[id] ?? '') ? 'on' : ''}" aria-pressed="${String(v) === String(ui.amt[id] ?? '')}">${fmt(v)}</button>`).join('')}</div>
+      <div class="preview" id="preview">${previewText(e, side, ui.amt[id] ?? '')}</div>
+      <button class="btn gold full" style="margin-top: 12px" data-act="bet" data-id="${id}" ${side === undefined || !ui.amt[id] ? 'disabled' : ''}>${pos ? 'ADD TO MY BET' : 'PLACE BET'}</button>
       <div class="note">Locked in once placed. ${e.cash_out ? 'Cash out for your full stake before it starts. After that, the value drops to 0 by the end.' : '<b style="color: var(--gold)">No cash out once it starts.</b> Before then you can sell back for what you paid.'} Bets placed in the last few minutes (up to ${REFUND_MAX_MIN}) before Kevin settles may be refunded. Max ${fmt(s.max_bet)} per event, one side only.</div>
     </section>`;
   } else if (open && pos) {
@@ -432,9 +432,12 @@ function viewEvent(id) {
 function previewText(e, side, amt) {
   const n = parseInt(amt, 10);
   if (side === undefined) return 'Tap a side to see what you’d win.';
-  if (!n || n <= 0) return `Every coin on ${sideName(side)} pays back <b>${odds(side ? e.yes_odds : e.no_odds)}</b> if it ${side ? 'happens' : 'doesn’t happen'}.`;
-  const back = Math.floor(n * (side ? e.yes_odds : e.no_odds));
-  return `Bet <b>${fmt(n)}</b> on ${sideName(side)} → get <b>${fmt(back)}</b> back if ${sideName(side)} (that’s <b>+${fmt(back - n)}</b>). If ${sideName(!side)}, you lose ${fmt(n)}.`;
+  const x = side ? e.yes_odds : e.no_odds;
+  if (!n || n <= 0) return `Pick an amount. Every coin on ${sideName(side)} pays back <b>${odds(x)}</b> if it ${side ? 'happens' : 'doesn’t happen'}.`;
+  const back = Math.floor(n * x);
+  const S1 = sideName(side).toUpperCase(), S2 = sideName(!side).toUpperCase();
+  return `<div class="eq"><span class="stake">${fmt(n)}${coin(20)}</span><i>×</i><span class="${side ? 'oy' : 'on'}">${odds(x).replace('×', '')}</span><i>=</i><span class="back">${fmt(back)}${coin(22)}</span></div>
+    <div class="eqt">If <b class="${side ? 'sy' : 'sn'}">${S1}</b>, you win <b>${fmt(back - n)} more</b> than you put in.<br><span>If ${S2}, you lose the ${fmt(n)} you put in.</span></div>`;
 }
 
 /* --- admin pieces */
@@ -984,7 +987,7 @@ async function act(a, d = {}) {
       const side = ui.side[id];
       const n = parseInt(ui.amt[id], 10);
       if (side === undefined) return toast('Tap Yes or No first.', true);
-      if (!n || n <= 0) return toast('Enter how many coins to bet.', true);
+      if (!n || n <= 0) return toast('Pick an amount first.', true);
       const back = Math.floor(n * (side ? e.yes_odds : e.no_odds));
       confirmSheet(`${fmt(n)} on ${sideName(side).toUpperCase()}?`, `If ${sideName(side)}, you get <b>${fmt(back)}</b> back. This is locked in, but you can cash out early for less.`, 'BET', async () => {
         const oldSvg = app.querySelector(`.stk[data-stk="${meId()}"] .sock`);
