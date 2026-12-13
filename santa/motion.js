@@ -17,6 +17,19 @@ const BACK = 'cubic-bezier(.34,1.56,.64,1)';
 let revealEnd = 0;
 const lag = () => Math.max(0, revealEnd - performance.now());
 const later = (fn, ms = 0) => window.setTimeout(fn, ms + lag());
+// A layer laid over el that only fades (and grows): a cheap stand-in for animating a shadow.
+function overlay(el, cls, style, frames, o) {
+  if (!el || RM) return null;
+  const x = document.createElement('span');
+  x.className = cls;
+  x.setAttribute('aria-hidden', 'true');
+  Object.assign(x.style, style);
+  el.appendChild(x);
+  const a = A(x, frames, { fill: 'both', ...o });
+  const done = () => x.remove();
+  if (a) { a.onfinish = done; a.oncancel = done; } else done();
+  return a;
+}
 function A(el, frames, o = {}) {
   if (!el) return null;
   if (RM) return el.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 220 });
@@ -349,22 +362,26 @@ function shelfState(m = $('.mantel')) {
   return y && n ? { w: y.style.width, y: numOf(y), n: numOf(n) } : null;
 }
 const shelfText = { y: (v) => `YES ${fmt(v)}`, n: (v) => `${fmt(v)} NO` };
+// The red strip is scaled rather than resized, so the GPU slides it without re-laying out the page.
+const fillTf = (w) => `scaleX(${(parseFloat(w) || 50) / 100})`;
 function setShelf(m, st) {
-  const y = $('.shelf .y', m), n = $('.shelf .n', m);
+  const y = $('.shelf .y', m), n = $('.shelf .n', m), f = $('.shelf .fill', m);
   if (!st || !y || !n) return;
-  y.style.transition = 'none'; // motion.js moves the bar itself; the stylesheet's own slide would fight it
   y.style.width = st.w;
+  if (f) f.style.transform = fillTf(st.w);
   const ty = textNode(y), tn = textNode(n);
   if (ty) ty.nodeValue = shelfText.y(st.y);
   if (tn) tn.nodeValue = shelfText.n(st.n);
 }
 // Slides the YES side to its new width while both totals count to their new values.
 function slideShelf(m, from, to, dur = 700, delay = 0) {
-  const y = $('.shelf .y', m), n = $('.shelf .n', m);
+  const y = $('.shelf .y', m), n = $('.shelf .n', m), f = $('.shelf .fill', m);
   if (!from || !to || !y || !n) return;
-  y.style.transition = 'none';
   y.style.width = to.w;
-  if (from.w !== to.w) y.animate([{ width: from.w }, { width: to.w }], { duration: dur, delay, easing: 'cubic-bezier(.45,0,.2,1)', fill: 'backwards' });
+  if (f) {
+    f.style.transform = fillTf(to.w);
+    if (from.w !== to.w) f.animate([{ transform: fillTf(from.w) }, { transform: fillTf(to.w) }], { duration: dur, delay, easing: 'cubic-bezier(.45,0,.2,1)', fill: 'backwards' });
+  }
   later(() => {
     count(textNode(y), from.y, to.y, dur, shelfText.y);
     count(textNode(n), from.n, to.n, dur, shelfText.n);
@@ -536,12 +553,12 @@ onRender(({ arrived, route: r }) => {
   if (r.name !== 'e' || !arrived) return;
   const m = $('.mantel');
   if (!m) return;
-  const stks = $$('.stk', m), y = $('.shelf .y', m);
+  const stks = $$('.stk', m), y = $('.shelf .y', m), fl = $('.shelf .fill', m);
   if (!RM) stks.forEach((s) => (s.style.opacity = 0));
   const w = y && y.style.width;
   whenSeen(m, () => {
     stks.forEach((s, i) => { s.style.opacity = ''; A(s, [{ opacity: 0, transform: 'translateY(-40px)' }, { opacity: 1, transform: 'translateY(5px)', offset: 0.6 }, { transform: 'translateY(-2px)', offset: 0.8 }, { transform: 'none' }], { duration: 640, delay: i * 95, easing: 'ease-out' }); });
-    if (y && w && !RM) y.animate([{ width: '50%' }, { width: w }], { duration: 1000, easing: OUT });
+    if (fl && w && !RM) fl.animate([{ transform: fillTf('50%') }, { transform: fillTf(w) }], { duration: 1000, easing: OUT });
     [['.shelf .y', true], ['.shelf .n', false]].forEach(([sel, isY]) => { const t = textNode($(sel, m)); if (t) { const to = numOf({ textContent: t.nodeValue }); count(t, 0, to, 1000, (n) => (isY ? `YES ${fmt(n)}` : `${fmt(n)} NO`)); } });
     stks.forEach((s, i) => {
       const lab = $('.lab', s), t = textNode(lab);
@@ -666,7 +683,9 @@ function spinBalanceCoin(up) {
   const chip = $('.top .bal') && $('.top .bal').closest('.chip');
   if (!chip) return;
   A($('.coin', chip), [{ transform: 'perspective(80px) rotateY(0)' }, { transform: 'perspective(80px) rotateY(720deg)' }], { duration: 800, easing: OUT });
-  A(chip, [{ boxShadow: `0 0 0 0 ${up ? 'rgba(246,195,68,.9)' : 'rgba(255,176,188,.9)'}` }, { boxShadow: '0 0 0 12px rgba(246,195,68,0)' }], { duration: 800 });
+  const r = chip.getBoundingClientRect();
+  overlay(chip, 'fx-ring', { inset: '-2px', boxShadow: `0 0 0 3px ${up ? 'rgba(246,195,68,.9)' : 'rgba(255,176,188,.9)'}` },
+    [{ opacity: 1, scale: '1' }, { opacity: 0, scale: `${(r.width + 24) / r.width} ${(r.height + 24) / r.height}` }], { duration: 800, easing: OUT });
 }
 {
   let prev = null;
@@ -718,7 +737,9 @@ onRender(({ arrived, route: r }) => {
       }, d + 200);
     }
     if (i === 0) {
-      A($('.rk', row), [{ scale: '2.2', textShadow: '0 0 18px #F6C344' }, { scale: '1', textShadow: '0 0 0 transparent' }], { duration: 600, delay: d + 160, easing: BACK });
+      const rk = $('.rk', row);
+      A(rk, [{ scale: '2.2' }, { scale: '1' }], { duration: 600, delay: d + 160, easing: BACK });
+      if (rk) overlay(row, 'fx-glow', { left: `${rk.offsetLeft + rk.offsetWidth / 2}px`, top: `${rk.offsetTop + rk.offsetHeight / 2}px` }, [{ opacity: 1, scale: '1.3' }, { opacity: 0, scale: '.6' }], { duration: 600, delay: d + 160, easing: 'ease-out' });
       later(() => row.isConnected && burst($('.rk', row), 10, 46), d + 340);
     }
   });
@@ -732,8 +753,10 @@ onRender(({ arrived, route: r }) => {
       if (!row.dataset.was || was === now) return;
       const up = was > now, d = k++ * 90;
       A(row, up
-        ? [{ translate: '0 0', scale: '1', boxShadow: '0 0 0 0 transparent' }, { translate: '0 -5px', scale: '1.03', boxShadow: '0 8px 20px rgba(0,0,0,.3), 0 0 0 2px #F6C344', offset: 0.4 }, { translate: '0 0', scale: '1', boxShadow: '0 0 0 0 transparent' }]
+        ? [{ translate: '0 0', scale: '1' }, { translate: '0 -5px', scale: '1.03', offset: 0.4 }, { translate: '0 0', scale: '1' }]
         : [{ translate: '0 0' }, { translate: '0 4px', offset: 0.4 }, { translate: '0 0' }], { duration: 620, delay: d, easing: 'ease-in-out', fill: 'none' });
+      // The lifted row's shadow and gold ring fade in and out on their own layer.
+      if (up) overlay(row, 'fx-ring', { borderRadius: '10px', boxShadow: '0 8px 20px rgba(0,0,0,.3), 0 0 0 2px #F6C344' }, [{ opacity: 0 }, { opacity: 1, offset: 0.4 }, { opacity: 0 }], { duration: 620, delay: d, easing: 'ease-in-out' });
     });
     mvs.forEach((m, i) => { m.style.opacity = ''; A(m, [{ opacity: 0, scale: '.3' }, { opacity: 1, scale: '1' }], { duration: 380, delay: 120 + i * 70, easing: BACK }); });
   }, done);

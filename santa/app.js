@@ -413,14 +413,12 @@ function mantel(e) {
   return `<section class="tin mantel-wrap" aria-label="Who bet what">
     <h2 class="sec">THE MANTEL</h2>
     <div class="mantel" style="height: ${mantelH}px">
-      <div class="firebox"><div class="glow"></div><svg width="120" height="70" viewBox="0 0 120 70" aria-hidden="true">
-        <path class="fl f3" d="M34 30C40 40 46 44 44 54C43 60 38 63 34 63C29 63 26 59 26 54C26 46 31 42 34 30Z" fill="#FF6A1A"/>
-        <path class="fl f4" d="M88 26C94 38 98 42 96 53C95 59 91 63 87 63C82 63 78 59 78 53C78 45 84 40 88 26Z" fill="#FF6A1A"/>
-        <path class="fl f1" d="M60 4C70 22 84 28 80 48C78 60 68 66 60 66C50 66 40 60 40 48C40 36 52 30 60 4Z" fill="#FF8A1F"/>
-        <path class="fl f2" d="M60 24C66 36 72 40 70 52C69 59 64 62 60 62C55 62 50 59 50 52C50 44 56 40 60 24Z" fill="#FFD23F"/>
-        <rect x="18" y="60" width="84" height="9" rx="4" fill="#5A2E17"/><rect x="30" y="56" width="60" height="7" rx="3.5" fill="#6E3A1E"/></svg></div>
+      <div class="firebox"><div class="glow"></div><div class="fire" aria-hidden="true">
+        <!-- Each flame is its own small picture so the phone's graphics chip can flicker it without redrawing the fireplace. -->
+        <svg class="fl f3" viewBox="0 0 120 70" width="120" height="70"><path d="M34 30C40 40 46 44 44 54C43 60 38 63 34 63C29 63 26 59 26 54C26 46 31 42 34 30Z" fill="#FF6A1A"/></svg><svg class="fl f4" viewBox="0 0 120 70" width="120" height="70"><path d="M88 26C94 38 98 42 96 53C95 59 91 63 87 63C82 63 78 59 78 53C78 45 84 40 88 26Z" fill="#FF6A1A"/></svg><svg class="fl f1" viewBox="0 0 120 70" width="120" height="70"><path d="M60 4C70 22 84 28 80 48C78 60 68 66 60 66C50 66 40 60 40 48C40 36 52 30 60 4Z" fill="#FF8A1F"/></svg><svg class="fl f2" viewBox="0 0 120 70" width="120" height="70"><path d="M60 24C66 36 72 40 70 52C69 59 64 62 60 62C55 62 50 59 50 52C50 44 56 40 60 24Z" fill="#FFD23F"/></svg>
+        <svg viewBox="0 0 120 70" width="120" height="70"><rect x="18" y="60" width="84" height="9" rx="4" fill="#5A2E17"/><rect x="30" y="56" width="60" height="7" rx="3.5" fill="#6E3A1E"/></svg></div></div>
       <div class="hearth"></div>
-      <div class="shelf" aria-label="Yes ${fmt(y)}, No ${fmt(n)}"><span class="y" style="width: ${share}%">YES ${fmt(y)}${coin(15)}</span><span class="n">${coin(15)}${fmt(n)} NO</span></div>
+      <div class="shelf" aria-label="Yes ${fmt(y)}, No ${fmt(n)}"><i class="fill" style="transform: scaleX(${share / 100})"></i><span class="y" style="width: ${share}%">YES ${fmt(y)}${coin(15)}</span><span class="n">${coin(15)}${fmt(n)} NO</span></div>
       <div class="stockings">${stockings}</div>
     </div>${done ? results(e) : ''}
   </section>`;
