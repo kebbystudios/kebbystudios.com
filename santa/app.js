@@ -1513,21 +1513,30 @@ ptr.className = 'ptr';
 ptr.setAttribute('aria-hidden', 'true');
 ptr.innerHTML = `<i class="str"></i><span class="o">${coin(24)}</span><span class="t">Pull to refresh</span>`;
 document.body.appendChild(ptr);
-const PULL = 70;
+// About 250px of finger travel to arm it, so a casual scroll-up at the top doesn't.
+const PULL = 120, PULL_RESIST = 0.5;
 let pull = null;
+// Touch events can arrive faster than the screen paints, so only the last one in each
+// frame is drawn. Everything moved here is a transform or an opacity, which the GPU
+// handles without re-laying out or repainting the page.
+let pullFrame = 0, pullNext = 0;
+function queuePull(d) {
+  pullNext = d;
+  if (!pullFrame) pullFrame = requestAnimationFrame(() => { pullFrame = 0; setPull(pullNext); });
+}
 // The ornament sits in the middle of the gap the pull opens.
 function setPull(d) {
   const L = Math.max(0, d * 0.5 - 16), scr = app.querySelector('.screen');
-  if (scr) scr.style.transform = d ? `translateY(${d}px)` : '';
+  if (scr) scr.style.transform = d ? `translate3d(0, ${d}px, 0)` : '';
   // The ornament fades in as it is pulled down from just above the top, rather than popping in.
-  const k = Math.min(1, d / 48), o = ptr.querySelector('.o'), str = ptr.querySelector('.str');
-  str.style.height = `${L}px`;
+  const k = Math.min(1, d / (PULL * 0.68)), o = ptr.querySelector('.o'), str = ptr.querySelector('.str');
+  str.style.transform = `scaleY(${L})`;
   str.style.opacity = k;
   o.style.opacity = k;
-  o.style.transform = `translate(-50%, ${L - 34 * (1 - k)}px) rotate(${Math.sin(d / 9) * 10}deg) scale(${0.7 + 0.3 * k})`;
-  const t = ptr.querySelector('.t');
-  t.style.transform = `translate(30px, ${L}px)`;
-  t.style.opacity = d > 52 ? Math.min(1, (d - 52) / 20) : 0;
+  o.style.transform = `translate3d(-50%, ${L - 34 * (1 - k)}px, 0) rotate(${Math.sin(d / 18) * 10}deg) scale(${0.7 + 0.3 * k})`;
+  const t = ptr.querySelector('.t'), t0 = PULL * 0.75;
+  t.style.transform = `translate3d(30px, ${L}px, 0)`;
+  t.style.opacity = d > t0 ? Math.min(1, (d - t0) / 28) : 0;
   const ready = d >= PULL;
   if (ready !== ptr.classList.contains('ready')) {
     ptr.classList.toggle('ready', ready);
@@ -1548,15 +1557,17 @@ document.addEventListener('touchmove', (ev) => {
     pull.on = true;
     ptr.classList.add('on');
     const scr = app.querySelector('.screen');
-    if (scr) scr.style.transition = 'none';
+    // Its own GPU layer while it moves, so the page slides instead of repainting every frame.
+    if (scr) { scr.style.transition = 'none'; scr.classList.add('pulling'); }
   }
-  pull.d = Math.max(0, Math.min((dy - 10) * 0.6, PULL + 40));
-  setPull(pull.d);
+  pull.d = Math.max(0, Math.min((dy - 10) * PULL_RESIST, PULL + 40));
+  queuePull(pull.d);
 }, { passive: true });
-document.addEventListener('touchend', () => {
+function endPull(ev) {
   if (!pull) return;
-  const go = pull.on && pull.d >= PULL;
+  const go = ev.type === 'touchend' && pull.on && pull.d >= PULL;
   pull = null;
+  if (pullFrame) { cancelAnimationFrame(pullFrame); pullFrame = 0; }
   const scr = app.querySelector('.screen');
   if (scr) scr.style.transition = 'transform .4s cubic-bezier(.16,1,.3,1)';
   ptr.classList.add('settle');
@@ -1568,8 +1579,13 @@ document.addEventListener('touchend', () => {
     return;
   }
   setPull(0);
-  setTimeout(() => { ptr.classList.remove('on', 'ready', 'settle'); if (scr) scr.style.transition = ''; }, 400);
-}, { passive: true });
+  setTimeout(() => {
+    ptr.classList.remove('on', 'ready', 'settle');
+    if (scr) { scr.style.transition = ''; scr.classList.remove('pulling'); }
+  }, 400);
+}
+document.addEventListener('touchend', endPull, { passive: true });
+document.addEventListener('touchcancel', endPull, { passive: true });
 
 /* ------------------------------------------------------------ boot */
 async function boot() {
